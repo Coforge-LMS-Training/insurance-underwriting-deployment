@@ -1,0 +1,129 @@
+"""Claude in Microsoft Foundry, through `langchain-anthropic`.
+
+This is the only module that constructs `ChatAnthropic` or imports the Anthropic SDK.
+Using another provider means another adapter like `FoundryAdapter` and a change to
+`build_model_adapter`; agents only ever see `ModelAdapter`.
+"""
+
+from dataclasses import dataclass
+from typing import Any, cast
+
+import anthropic
+import httpx2
+from anthropic import AnthropicFoundry, AsyncAnthropicFoundry
+from langchain_anthropic import ChatAnthropic
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.messages.ai import UsageMetadata
+from pydantic import BaseModel
+
+from underwriting.config import Settings
+from underwriting.models.base import ModelAdapter, ModelUsage, Prompt, UsageSink
+from underwriting.models.fallback import FallbackAdapter
+from underwriting.resilience import (
+    ModelRequestError,
+    ModelUnavailableError,
+    StructuredOutputError,
+)
+
+
+@dataclass(frozen=True)
+class FoundryAdapter:
+    """A `ModelAdapter` for one Foundry deployment."""
+
+    chat_model: ChatAnthropic
+    deployment: str
+
+    async def generate[T: BaseModel](
+        self, schema: type[T], prompt: Prompt, *, record_usage: UsageSink
+    ) -> T:
+        """Call the model with structured outputs and return a validated `schema` instance.
+
+        No config is passed: LangChain takes the caller's run config (such as the Langfuse
+        callback set when the graph is invoked) from context, so tracing needs no plumbing.
+        """
+        structured = self.chat_model.with_structured_output(
+            schema, method="json_schema", include_raw=True
+        )
+        messages = [SystemMessage(prompt.system), HumanMessage(prompt.user)]
+        try:
+            # include_raw=True always returns {"raw", "parsed", "parsing_error"}.
+            result = cast(dict[str, Any], await structured.ainvoke(messages))
+        # langchain-anthropic re-raises SDK errors as subclasses, so the SDK classes match.
+        # Timeouts are APIConnectionErrors; overloaded (529) and 503 are InternalServerErrors.
+        except (
+            anthropic.APIConnectionError,
+            anthropic.RateLimitError,
+            anthropic.InternalServerError,
+        ) as error:
+            raise ModelUnavailableError(f"{type(error).__name__}: {error}") from error
+        except anthropic.APIStatusError as error:
+            # Authentication, permission, unknown deployment, invalid request: retrying won't help.
+            raise ModelRequestError(
+                f"{type(error).__name__} ({error.status_code}): {error}"
+            ) from error
+
+        raw = result["raw"]
+        metadata = raw.usage_metadata if isinstance(raw, AIMessage) else None
+        if metadata is None:
+            raise StructuredOutputError(f"{self.deployment} returned a response without usage")
+        record_usage(self._usage(metadata))
+
+        parsing_error = result["parsing_error"]
+        if parsing_error is not None or result["parsed"] is None:
+            stop_reason = raw.response_metadata.get("stop_reason")
+            raise StructuredOutputError(
+                f"{self.deployment} response did not match {schema.__name__} "
+                f"(stop_reason={stop_reason}): {parsing_error}"
+            ) from parsing_error
+        return result["parsed"]
+
+    def _usage(self, metadata: UsageMetadata) -> ModelUsage:
+        details = metadata.get("input_token_details", {})
+        return ModelUsage(
+            model=self.deployment,
+            input_tokens=metadata["input_tokens"],
+            output_tokens=metadata["output_tokens"],
+            cache_read_tokens=details.get("cache_read") or 0,
+            cache_creation_tokens=details.get("cache_creation") or 0,
+        )
+
+
+def build_foundry_adapter(
+    settings: Settings, deployment: str, *, http_client: httpx2.AsyncClient | None = None
+) -> FoundryAdapter:
+    """Build an adapter for one Foundry deployment. `http_client` lets tests fake the network."""
+    client_args = {
+        "api_key": settings.foundry_api_key,
+        # Always pass the full endpoint: given None, the SDK falls back to reading
+        # ANTHROPIC_FOUNDRY_* variables itself, bypassing Settings.
+        "base_url": settings.foundry_endpoint,
+        # LangGraph owns retries; SDK retries would multiply them.
+        "max_retries": 0,
+        "timeout": settings.request_timeout_s,
+    }
+    # Arguments use ChatAnthropic's field aliases, the names type checkers accept;
+    # they also don't see the defaults of `timeout` and `stop`, so both are passed.
+    chat_model = ChatAnthropic(
+        model_name=deployment,
+        async_client=AsyncAnthropicFoundry(**client_args, http_client=http_client),
+        # Also set the sync client, so an accidental sync call can never send the
+        # Foundry key to the default Anthropic endpoint.
+        client=AnthropicFoundry(**client_args),
+        max_tokens_to_sample=settings.max_output_tokens,
+        output_config={"effort": settings.effort},
+        timeout=settings.request_timeout_s,
+        stop=None,
+        max_retries=0,
+    )
+    return FoundryAdapter(chat_model, deployment)
+
+
+def build_model_adapter(
+    settings: Settings, *, http_client: httpx2.AsyncClient | None = None
+) -> ModelAdapter:
+    """The primary deployment, wrapped with the fallback deployment when one is configured."""
+    primary = build_foundry_adapter(settings, settings.model, http_client=http_client)
+    if settings.fallback_model is None:
+        return primary
+    fallback = build_foundry_adapter(settings, settings.fallback_model, http_client=http_client)
+    return FallbackAdapter(primary, fallback)

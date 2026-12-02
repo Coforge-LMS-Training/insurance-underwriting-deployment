@@ -27,8 +27,8 @@ The deliverable is a local, CLI-driven application using shared case state and c
 | Orchestration | LangGraph `StateGraph` >=1.2, pinned | Explicit workflow with native retry policies, node timeouts and error handlers |
 | State and contracts | Pydantic `CaseState` and typed agent I/O models | Validated, explicit contracts |
 | Graph persistence | `langgraph-checkpoint-sqlite` (`AsyncSqliteSaver`) | Per-case checkpoints of graph state |
-| LLM | `langchain-anthropic` `ChatAnthropic`, `max_retries=0`, request timeout below the node timeout | Standard chat-model interface; LangGraph owns retries so they don't multiply |
-| Structured output | `with_structured_output(..., include_raw=True)`; record `raw.usage_metadata` first, then raise `StructuredOutputError` when `parsing_error` is set or `parsed` is `None` | Typed output plus usage metadata; `include_raw=True` does not raise on parse failure by itself, and an invalid response is still billed |
+| LLM | Claude Opus 5.5 in Microsoft Foundry, with Claude Sonnet 5.5 as a fallback deployment, behind a `ModelAdapter` interface (Section 5, `models/`). The Foundry adapter uses `langchain-anthropic` `ChatAnthropic` given injected `AsyncAnthropicFoundry`/`AnthropicFoundry` clients (`max_retries=0`, request timeout below the node timeout), `effort` set explicitly | Agents see only the adapter, so a provider swap or a fake never touches them; LangGraph owns retries so they don't multiply; Foundry needs its own SDK client class |
+| Structured output | `with_structured_output(..., method="json_schema", include_raw=True)` (Claude structured outputs; Claude Opus 5.5 rejects the forced tool call that the default `function_calling` method sends); record `raw.usage_metadata` first, then raise `StructuredOutputError` when `parsing_error` is set or `parsed` is `None` | Typed output plus usage metadata; `include_raw=True` does not raise on parse failure by itself, and an invalid response is still billed |
 | Prompts | Versioned files in `src/underwriting/prompts/`; `prompt_version` recorded per attempt | Every output traces back to the prompt that produced it |
 | External data | Injected provider functions over JSON fixtures for two required sources, property records and claims history, both looked up by `business_id` (`DOMAIN.md` Section 5) | Swap for real services later without touching agent logic |
 | Tracing | Langfuse Cloud `CallbackHandler` (`langfuse.langchain`), OpenTelemetry-based | Visual case-level traces with token usage |
@@ -48,7 +48,7 @@ This section is the state/memory design record for rubric item 1. Commit it befo
 | Architecture | Modular monolith |
 | Workflow | Centralized orchestration (LangGraph) |
 | Agentic pattern | Prompt chaining |
-| Software design pattern | Adapter (injected models and data providers) |
+| Software design pattern | Adapter (injected models and data providers; the model adapter translates provider errors into the pipeline's own) |
 | State pattern | Shared case record (`CaseState`, checkpointed) with explicit typed handoffs |
 | Resilience pattern | Retry-then-escalate |
 
@@ -100,7 +100,7 @@ Message passing was considered. Its advantages are isolation between agents and 
 | `thread_id` | `APP-001:{run_id}` | Checkpoint identity |
 | `trace_id` | Langfuse trace ID | Observability identity |
 
-LangGraph loads checkpoints by `thread_id`. A fresh execution always creates a new `run_id` and therefore a new thread, so it never inherits fields such as `failure` or `final_recommendation` from an earlier run. An intentional recovery reuses the previous `thread_id` and invokes the graph with `None` input, resuming from the last checkpoint. Resuming after a technical error that the error handler re-raised is a different case from resuming an interrupted run, because LangGraph also records the failed task. The Phase 0 smoke test verifies this on the installed version. Use LangGraph's own resume; don't build a custom recovery mechanism unless that test shows a real limitation. Results are saved per run, so repeated executions never overwrite each other.
+LangGraph loads checkpoints by `thread_id`. A fresh execution always creates a new `run_id` and therefore a new thread, so it never inherits fields such as `failure` or `final_recommendation` from an earlier run. An intentional recovery reuses the previous `thread_id` and invokes the graph with `None` input from **the latest checkpoint that still has pending work** (`aget_state_history`, first snapshot whose `next` is non-empty, then `ainvoke(None, snapshot.config)`): LangGraph's own resume-from-checkpoint, not a custom mechanism. Phase 0 finding on LangGraph 1.2.25: when the error handler re-raises a technical error, LangGraph writes a final checkpoint with nothing pending, so a plain `None` resume on the thread silently does nothing. The smoke test checks both behaviours, so an upgrade that changes either one is caught. Results are saved per run, so repeated executions never overwrite each other.
 
 ### CaseState
 
@@ -161,9 +161,14 @@ Drafted and documented in `DOMAIN.md` and `data/`:
 
 The 3-year claims lookback is measured from `submitted_on`. Knockouts and referral triggers are tested with inline inputs, not fixtures.
 
-### Open decision (Phase 0)
+### Resolved in Phase 0 (2026-12-02)
 
-- Claude endpoint and model, dated pricing source, timeout values. If access is through a cloud platform rather than Anthropic's API, confirm the `ChatAnthropic` setup before Phase 1.
+- **Endpoint:** Claude in Microsoft Foundry, API-key authentication (`ANTHROPIC_FOUNDRY_API_KEY` plus `ANTHROPIC_FOUNDRY_RESOURCE` or `ANTHROPIC_FOUNDRY_BASE_URL`). The `model` parameter is the Foundry deployment name (`UNDERWRITING_MODEL`, default `claude-opus-5-5`).
+- **Model:** Claude Opus 5.5. Thinking is always on; `effort` is set explicitly (`medium`, configurable). No `temperature`/`top_p`/`top_k` and no forced tool choice (both rejected).
+- **Fallback model:** Claude Sonnet 5.5, a second deployment on the same Foundry resource (`UNDERWRITING_FALLBACK_MODEL`, default `claude-sonnet-5-5`). `FallbackAdapter` calls it only when the primary is unavailable (`ModelUnavailableError`: timeout, connection error, 429, 5xx). Invalid output is retried on the primary, and rejected requests (`ModelRequestError`: bad key, unknown deployment, invalid request) are never retried or sent to the fallback, so a misconfiguration isn't hidden. Usage names the model that answered, so each call is priced at its own rate. The fallback covers a primary deployment problem, not a full Foundry outage.
+- **Pricing (dated source):** Opus 5.5 $4 input / $20 output, Sonnet 5.5 $2 input / $10 output per million tokens. Foundry bills Anthropic's standard per-model rates through the Azure Marketplace in Claude Consumption Units ($0.01 each); US Data Zone deployments cost 1.1x. Source: [platform.claude.com pricing, "Claude in Microsoft Foundry pricing"](https://platform.claude.com/docs/en/about-claude/pricing#claude-in-microsoft-foundry-pricing), checked 2026-12-02.
+- **Timeouts:** 45-second request timeout on the SDK client, 100-second node run timeout (a timed-out primary request plus the fallback request must fit inside it: 2 × 45 < 100, enforced in `config.py`), 16,000 max output tokens; all configurable.
+- **Refusals:** server-side `fallbacks` isn't available on Foundry. A `refusal` stop reason produces no parsed output, so it raises `StructuredOutputError`: retried, then escalated as an operational failure.
 
 ## 5. Repository layout
 
@@ -190,7 +195,10 @@ underwriting-pipeline/
 │   │   └── recommendation.py
 │   ├── prompts/
 │   ├── providers.py
-│   ├── llm.py                 # model factory and fault injection
+│   ├── models/                # model adapters; agents see only ModelAdapter, Prompt, ModelUsage
+│   │   ├── base.py            # the ModelAdapter interface and its types
+│   │   ├── foundry.py         # Claude in Foundry adapter, error translation, build_model_adapter
+│   │   └── fallback.py        # primary, then fallback when the primary is unavailable
 │   ├── policy.py              # loads and validates policy_v1.json
 │   ├── resilience.py          # error types and retry predicate
 │   ├── graph.py
@@ -240,9 +248,9 @@ Work test-first: write the failing test, make the smallest change that passes, r
 
 ### Phase 0 — Setup
 
-- [ ] Review `DOMAIN.md` and the `data/` fixtures; resolve the open decision in Section 4.
-- [ ] **First commit:** `PLAN.md`, `DOMAIN.md` and `data/`, before any implementation code. This commit is the evidence that the design came first (rubric item 1).
-- [ ] Initialize the uv project, lock file, Ruff, pytest, `.env.example` and `.gitignore` (`report/`, `artifacts/`).
+- [ ] Review `DOMAIN.md` and the `data/` fixtures; resolve the open decision in Section 4. *(Decision resolved; `data/applications.json` and `data/external_records.json` still to be written.)*
+- [x] **First commit:** `PLAN.md`, `DOMAIN.md` and `data/`, before any implementation code. This commit is the evidence that the design came first (rubric item 1).
+- [x] Initialize the uv project, lock file, Ruff, pytest, `.env.example` and `.gitignore` (`report/`, `artifacts/`).
 - [ ] CI workflow (`ruff check`, `ruff format --check`, `pytest -m "not llm"`), running on every push from now on. Part 6 is only *captured* last; CI runs throughout.
 - [ ] Report skeleton (local only): `report/report.tex` with one section per deliverable item, reading images from `report/screenshots/`. A missing screenshot renders as a labeled placeholder, so the report builds from day one: `latexmk -pdf -cd report/report.tex`.
 - [ ] Write `scripts/smoke_langgraph.py` and verify on the installed versions:
@@ -250,13 +258,14 @@ Work test-first: write the failing test, make the smallest change that passes, r
   - after retries run out, an error handler returning `Command(goto="escalate")` routes to `escalate`, and the failed node's normal successor never runs;
   - an error the handler re-raises propagates out of `ainvoke` as a technical failure;
   - a second run of the same `case_id` on a new thread starts from clean state;
-  - after a run stops on a re-raised technical error, `None` input on the same thread re-runs the failed node and does not re-run completed stages;
+  - after a run stops on a re-raised technical error, resuming the same thread from the latest checkpoint with pending work re-runs the failed node and does not re-run completed stages (a plain `None` resume is a no-op on LangGraph 1.2.25);
   - a node run timeout raises `NodeTimeoutError`, and a `finally` block still writes the attempt record after cancellation;
   - `runtime.execution_info.node_attempt` increments across retries;
-  - a bad structured response yields `parsing_error`, its usage is recorded, and the wrapper then raises `StructuredOutputError`;
+  - a bad structured response yields `parsing_error`, its usage is recorded, and the adapter then raises `StructuredOutputError`;
   - cache creation and cache read token counts in `usage_metadata` are zero;
-  - which exception classes `langchain-anthropic` raises for timeout, connection, rate-limit, 5xx and authentication errors;
-  - `AsyncSqliteSaver` readback and the Langfuse callback, with one small live call.
+  - which exception classes `langchain-anthropic` raises for timeout, connection, rate-limit, 5xx and authentication errors, and that the adapter translates them into `ModelUnavailableError` or `ModelRequestError`;
+  - an unavailable primary deployment falls back to the fallback deployment, and usage names the model that answered;
+  - `AsyncSqliteSaver` readback and the Langfuse callback, with one small live call through the adapter, and one direct call to the fallback deployment.
 
 **Exit gate:** design committed first, smoke checks pass, CI green, the skeleton report builds.
 
@@ -329,7 +338,7 @@ Follow the lab's order: connect two agents, add tracing, confirm a clear trace, 
 ### Phase 5 — Part 5: Simulate and handle a failure
 
 - [ ] Retry policies with the explicit predicate, node run timeouts and error handlers on every LLM node (Section 8).
-- [ ] Fault injection in the model factory, scoped to APP-002's risk scoring call, set by environment variable: transient mode (fails N times, then succeeds) and persistent mode. Raise `InjectedTimeout`, not the built-in `TimeoutError`.
+- [ ] Fault injection in the model factory, wrapping the whole adapter (primary and fallback) so the fallback can't rescue an injected fault, scoped to APP-002's risk scoring call, set by environment variable: transient mode (fails N times, then succeeds) and persistent mode. Raise `InjectedTimeout`, not the built-in `TimeoutError`.
 - [ ] Failed attempts recorded in JSONL; unavailable usage recorded as unknown, not zero.
 - [ ] Non-retryable failures (authentication, configuration, programming errors) are not retried, are re-raised by the handler, and are recorded by the service as technical failures, not referrals; tested.
 - [ ] Must-have failure tests (Section 9).
@@ -385,7 +394,7 @@ The report shows per-case cost and latency, mean, range and the main bottleneck,
 
 ## 8. Failure policy
 
-Starting configuration: 3 attempts total, 1-second initial interval, exponential backoff with jitter, 60-second node run timeout, shorter request timeout on `ChatAnthropic`.
+Starting configuration: 3 attempts total, 1-second initial interval, exponential backoff with jitter, 100-second node run timeout, 45-second request timeout on the SDK client. Within one attempt, an unavailable primary falls back to the fallback model (Section 4); only when both fail does the attempt fail and LangGraph retry.
 
 | Failure | Handling |
 |---|---|
@@ -395,7 +404,7 @@ Starting configuration: 3 attempts total, 1-second initial interval, exponential
 | Authentication or configuration error | No retry; handler re-raises; service records a technical failure |
 | Programming or persistence error | No retry; handler re-raises; never reported as a decision or a saved referral |
 
-**Retry predicate.** LangGraph's default `retry_on` doesn't retry `ValueError` or `OSError` subclasses, which include Pydantic's `ValidationError` and the built-in `TimeoutError`. `resilience.py` defines `RetryableStageError` with subclasses `InjectedTimeout` and `StructuredOutputError`, and an explicit predicate that retries those, `NodeTimeoutError`, and the provider exception classes confirmed in Phase 0.
+**Retry predicate.** LangGraph's default `retry_on` doesn't retry `ValueError` or `OSError` subclasses, which include Pydantic's `ValidationError` and the built-in `TimeoutError`. `resilience.py` defines `RetryableStageError` with subclasses `InjectedTimeout`, `StructuredOutputError` and `ModelUnavailableError`, and an explicit predicate that retries those and `NodeTimeoutError`. Model adapters translate provider exceptions (classes confirmed in Phase 0) into these types, so the predicate doesn't import any provider SDK; `ModelRequestError` is never retried.
 
 **Error handler.** Each LLM node shares one handler:
 
@@ -415,7 +424,7 @@ An integration test asserts that `recommendation` never runs after a failed risk
 | Level | Must-have | Stretch |
 |---|---|---|
 | Unit | Four agents against business expectations; structured-output error raising; every policy rule evaluated; each knockout and referral trigger (inline inputs); decision precedence, including `score_min` in the deny band overriding a referral trigger; a score range crossing decision bands sets `requires_referral` and a range within one band doesn't; failed-parse usage recorded; score boundaries; guardrail; cost calculation | Provider edge cases |
-| Graph integration | Intake→enrichment handoff; full workflow; missing prerequisite routes to `escalate`; transient failure recovers; persistent failure escalates and `recommendation` doesn't run; invalid output retries then escalates; non-retryable error surfaces as technical failure; guardrail forces referral; **case isolation** (two runs of one `case_id` get separate threads and results, and the second inherits nothing); **checkpoint recovery** (a run stopped by a re-raised error resumes on the same thread with `None` input without re-running completed stages) | Real node timeout |
+| Graph integration | Intake→enrichment handoff; full workflow; missing prerequisite routes to `escalate`; transient failure recovers; persistent failure escalates and `recommendation` doesn't run; invalid output retries then escalates; non-retryable error surfaces as technical failure; guardrail forces referral; **case isolation** (two runs of one `case_id` get separate threads and results, and the second inherits nothing); **checkpoint recovery** (a run stopped by a re-raised error resumes on the same thread, from the latest checkpoint with pending work, without re-running completed stages) | Real node timeout |
 | Observability | Required trace fields present; failed attempts recorded | Usage completeness; no token double-counting |
 | Live model | Three cases with expected outcomes | Additional edge cases |
 

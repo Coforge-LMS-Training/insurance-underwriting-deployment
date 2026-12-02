@@ -1,0 +1,78 @@
+"""Runtime configuration, read from environment variables.
+
+This module has no side effects: entry points (CLI, scripts) load `.env` themselves.
+"""
+
+import os
+from collections.abc import Mapping
+from typing import Literal, Self
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+
+from underwriting.resilience import ConfigurationError
+
+Effort = Literal["low", "medium", "high", "xhigh", "max"]
+
+
+class Settings(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    foundry_api_key: str | None = None
+    foundry_resource: str | None = None
+    foundry_base_url: str | None = None
+    # On Microsoft Foundry the `model` parameter is the deployment name.
+    model: str = "claude-opus-5-5"
+    # A second deployment, used only when the primary is unavailable. None disables it.
+    fallback_model: str | None = "claude-sonnet-5-5"
+    effort: Effort = "medium"
+    max_output_tokens: int = Field(default=16_000, gt=0)
+    request_timeout_s: float = Field(default=45.0, gt=0)
+    node_timeout_s: float = Field(default=100.0, gt=0)
+
+    @model_validator(mode="after")
+    def _requests_fit_inside_node_timeout(self) -> Self:
+        if self.fallback_model == self.model:
+            raise ValueError("fallback_model must differ from model")
+        # A primary request that times out, then the fallback request, must both finish
+        # before LangGraph cancels the node; otherwise the fallback could never answer.
+        requests = 2 if self.fallback_model else 1
+        if requests * self.request_timeout_s >= self.node_timeout_s:
+            raise ValueError(f"{requests} x request_timeout_s must be lower than node_timeout_s")
+        return self
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str] | None = None) -> Self:
+        env = os.environ if env is None else env
+        mapping = {
+            "foundry_api_key": "ANTHROPIC_FOUNDRY_API_KEY",
+            "foundry_resource": "ANTHROPIC_FOUNDRY_RESOURCE",
+            "foundry_base_url": "ANTHROPIC_FOUNDRY_BASE_URL",
+            "model": "UNDERWRITING_MODEL",
+            "fallback_model": "UNDERWRITING_FALLBACK_MODEL",
+            "effort": "UNDERWRITING_EFFORT",
+            "max_output_tokens": "UNDERWRITING_MAX_OUTPUT_TOKENS",
+            "request_timeout_s": "UNDERWRITING_REQUEST_TIMEOUT_S",
+            "node_timeout_s": "UNDERWRITING_NODE_TIMEOUT_S",
+        }
+        values = {field: env[var] for field, var in mapping.items() if env.get(var)}
+        try:
+            # Environment values are strings; model_validate converts them to the field types.
+            return cls.model_validate(values)
+        except ValidationError as error:
+            raise ConfigurationError(f"Invalid configuration: {error}") from error
+
+    @property
+    def foundry_endpoint(self) -> str:
+        """The Foundry base URL, from whichever of resource or base URL is set."""
+        self.require_foundry_credentials()
+        if self.foundry_base_url:
+            return self.foundry_base_url
+        return f"https://{self.foundry_resource}.services.ai.azure.com/anthropic/"
+
+    def require_foundry_credentials(self) -> None:
+        if not self.foundry_api_key:
+            raise ConfigurationError("ANTHROPIC_FOUNDRY_API_KEY is not set")
+        if bool(self.foundry_resource) == bool(self.foundry_base_url):
+            raise ConfigurationError(
+                "Set exactly one of ANTHROPIC_FOUNDRY_RESOURCE or ANTHROPIC_FOUNDRY_BASE_URL"
+            )
