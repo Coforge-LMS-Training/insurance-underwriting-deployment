@@ -1,0 +1,233 @@
+{
+  "policy_id": "restaurant-bop",
+  "policy_version": "v1",
+  "effective_from": "2026-12-01",
+  "disclaimer": "Synthetic underwriting policy for a lab exercise. Not any carrier's actual guidelines.",
+  "program_eligibility": {
+    "eligible_classes": ["full_service_restaurant", "limited_service_restaurant", "cafe"],
+    "max_locations": 1,
+    "max_annual_revenue_usd": 5000000,
+    "coverage_limits_note": "Requested coverage limits are assumed to be within the program's supported limits and are not checked.",
+    "scope_note": "The program covers restaurants and cafés with commercial (grease-producing) cooking. Businesses with no commercial cooking are out of scope, so every applicant is expected to have a hood suppression system."
+  },
+  "required_inputs": {
+    "application_required_fields": [
+      "case_id",
+      "submitted_on",
+      "business_id",
+      "business_name",
+      "business_class",
+      "locations",
+      "annual_revenue",
+      "years_in_business",
+      "alcohol_sales_pct",
+      "property_coverage_requested",
+      "liability_coverage_requested",
+      "solid_fuel_cooking",
+      "high_volume_cooking",
+      "fire_suppression_present",
+      "hood_cleaning_interval_months",
+      "prior_claims_last_3_years",
+      "business_description"
+    ],
+    "required_sources": ["property_records", "claims_history"],
+    "required_sources_note": "A required source with no record for the business_id escalates the case with ESC_MISSING_RECORDS. A record that exists but is missing a field makes the affected rule unknown (see unknown_handling)."
+  },
+  "loss_lookback_years": 3,
+  "knockouts": [
+    {
+      "id": "KO_PROGRAM_ELIGIBILITY",
+      "description": "Outside the program: ineligible business class, more than one location, or annual revenue above the maximum."
+    },
+    {
+      "id": "KO_ALCOHOL_OVER_50",
+      "description": "Alcohol sales above 50% of total sales.",
+      "field": "alcohol_sales_pct",
+      "greater_than": 50
+    },
+    {
+      "id": "KO_NO_FIRE_SUPPRESSION",
+      "description": "No wet chemical hood fire-suppression system over the cooking line. Every in-scope applicant does commercial cooking (program_eligibility.scope_note), so this applies to every applicant.",
+      "field": "fire_suppression_present",
+      "equals": false
+    }
+  ],
+  "referral_triggers": [
+    {
+      "id": "RT_APPLICATION_INCONSISTENCY",
+      "description": "Intake reports a verified finding in one of the categories in finding_categories.intake.",
+      "source": "intake LLM finding; category, fields, quote and precondition verified by code"
+    },
+    {
+      "id": "RT_RECORDS_DISCREPANCY",
+      "description": "Enrichment reports a verified finding in one of the categories in finding_categories.enrichment, or code finds more claims in the lookback period than prior_claims_last_3_years.",
+      "source": "enrichment code (claim count) and enrichment LLM finding verified by code"
+    }
+  ],
+  "escalation_reasons": [
+    {
+      "id": "ESC_INCOMPLETE_APPLICATION",
+      "kind": "business",
+      "stage": "intake",
+      "description": "A required application field is missing or invalid.",
+      "information_request": "Complete the missing or invalid application fields listed in the escalation."
+    },
+    {
+      "id": "ESC_MISSING_RECORDS",
+      "kind": "business",
+      "stage": "enrichment",
+      "description": "No property record or no claims history record exists for the business_id.",
+      "information_request": "Provide the missing property details or prior carrier claims history (loss runs)."
+    },
+    {
+      "id": "ESC_STAGE_FAILURE",
+      "kind": "operational",
+      "stage": "any_llm_stage",
+      "description": "An LLM stage still failed (timeout or invalid output) after its retries. Non-retryable errors (authentication, configuration, bugs) are technical failures, not escalations.",
+      "information_request": null
+    }
+  ],
+  "escalation_handling": "Escalated cases never reach the recommendation agent or the guardrail. The escalate node (code) records the escalation code with final status 'escalated for human review'. Business and operational escalations are never mixed.",
+  "finding_categories": {
+    "verification": [
+      "The category is in this stage's list; otherwise the finding is discarded.",
+      "Every listed field is present and valid: field is one of allowed_fields, implied_value is a boolean, claim_id names a claim in the claims history; otherwise the finding is discarded.",
+      "The quote appears verbatim in the source text; otherwise the finding is discarded.",
+      "The precondition holds against the application; otherwise the finding is discarded. A finding that passes all four checks raises the stage's trigger."
+    ],
+    "intake": {
+      "source_text": "business_description",
+      "raises": "RT_APPLICATION_INCONSISTENCY",
+      "categories": [
+        {
+          "id": "cooking_type_mismatch",
+          "description": "The description implies a cooking type that contradicts an application field.",
+          "fields": ["field", "implied_value", "quote"],
+          "allowed_fields": ["solid_fuel_cooking", "high_volume_cooking"],
+          "precondition": "application[field] != implied_value"
+        },
+        {
+          "id": "alcohol_mismatch",
+          "description": "The description mentions serving alcohol.",
+          "fields": ["quote"],
+          "precondition": "application.alcohol_sales_pct == 0"
+        },
+        {
+          "id": "dancing_entertainment",
+          "description": "A dance floor, or a DJ or live band with dancing.",
+          "fields": ["quote"],
+          "precondition": null
+        },
+        {
+          "id": "off_premises_catering",
+          "description": "Catering served away from the restaurant's premises.",
+          "fields": ["quote"],
+          "precondition": null
+        },
+        {
+          "id": "delivery_vehicles",
+          "description": "The business operates its own delivery vehicles.",
+          "fields": ["quote"],
+          "precondition": null
+        }
+      ]
+    },
+    "enrichment": {
+      "source_text": "description of the claim named by claim_id",
+      "raises": "RT_RECORDS_DISCREPANCY",
+      "categories": [
+        {
+          "id": "claim_contradicts_cooking_type",
+          "description": "A claim description implies a cooking type that contradicts an application field.",
+          "fields": ["claim_id", "field", "implied_value", "quote"],
+          "allowed_fields": ["solid_fuel_cooking", "high_volume_cooking"],
+          "precondition": "application[field] != implied_value"
+        },
+        {
+          "id": "claim_contradicts_fire_suppression",
+          "description": "A claim description indicates the kitchen had no hood suppression system.",
+          "fields": ["claim_id", "quote"],
+          "precondition": "application.fire_suppression_present == true"
+        }
+      ]
+    }
+  },
+  "rules": [
+    {
+      "id": "LIQUOR_SHARE",
+      "description": "Alcohol sales as a share of total sales.",
+      "field": "alcohol_sales_pct",
+      "tiers": [
+        { "min_inclusive": 15, "max_exclusive": 30, "points": 5 },
+        { "min_inclusive": 30, "max_inclusive": 50, "points": 15 }
+      ]
+    },
+    {
+      "id": "SOLID_FUEL_COOKING",
+      "description": "Wood- or charcoal-fired cooking (oven, grill, smoker).",
+      "field": "solid_fuel_cooking",
+      "points": 10
+    },
+    {
+      "id": "HOOD_MAINTENANCE",
+      "description": "Hood and exhaust cleaned less often than NFPA 96 requires for the cooking type. The strictest applicable interval applies.",
+      "field": "hood_cleaning_interval_months",
+      "required_interval_months": {
+        "solid_fuel_cooking": 1,
+        "high_volume_cooking": 3,
+        "default": 6
+      },
+      "points": 15
+    },
+    {
+      "id": "NEW_VENTURE",
+      "description": "Fewer than 3 years in business.",
+      "field": "years_in_business",
+      "less_than": 3,
+      "points": 15
+    },
+    {
+      "id": "PROPERTY_PROTECTION",
+      "description": "Weak property fire protection: no automatic sprinklers, or Public Protection Classification 7 or worse. If sprinklered or protection_class is missing and the other value doesn't already make the rule fire, the rule is unknown: 0 points in score_min, 5 in score_max.",
+      "source": "property_records",
+      "fields": ["sprinklered", "protection_class"],
+      "protection_class_at_least": 7,
+      "points": 5
+    },
+    {
+      "id": "PRIOR_LOSSES",
+      "description": "Each claim in the lookback period. Claims with cause code FIRE-COOKING are cooking fires. Claims with cause code FIRE-OTHER, and claims with no cause_code, are classified by the LLM, quoting the claim description; if the classification can't be established, the claim counts as other_claim in score_min and cooking_fire in score_max. All other claims are other_claim.",
+      "source": "claims_history",
+      "points_each": { "cooking_fire": 20, "other_claim": 10 }
+    }
+  ],
+  "score_cap": 100,
+  "decision_bands": [
+    { "decision": "approve", "min_inclusive": 0, "max_inclusive": 30 },
+    { "decision": "refer", "min_inclusive": 31, "max_inclusive": 60 },
+    { "decision": "deny", "min_inclusive": 61, "max_inclusive": 100 }
+  ],
+  "unknown_handling": "An unknown input's lowest possible points go to score_min and its highest possible points go to score_max. Two inputs can be unknown: (1) PRIOR_LOSSES, a FIRE-OTHER claim or a claim with no cause_code that the LLM can't classify: 10 in score_min, 20 in score_max; (2) PROPERTY_PROTECTION, sprinklered or protection_class missing from the property record when the other value doesn't make the rule fire: 0 in score_min, 5 in score_max. If score_min and score_max fall in different bands, set requires_referral.",
+  "decision_precedence": [
+    "Any knockout: deny.",
+    "score_min in the deny band: deny.",
+    "Any referral trigger, or requires_referral: refer.",
+    "Otherwise: the band of the score."
+  ],
+  "memo_contract": {
+    "headline": "One sentence that names the decision. Code checks that it names this case's decision (approve, refer or deny) and no other.",
+    "points": "A list of {text, codes}. codes must be non-empty, and every code must be a rule, knockout or referral trigger that fired for this case. Otherwise validation fails and the recommendation agent retries.",
+    "clean_approve": "If nothing fired, points is empty.",
+    "limit": "Code verifies what each point cites, not whether its sentence is true. This is acceptable because the decision, reason codes and information requests are all produced by code."
+  },
+  "information_requests": {
+    "LIQUOR_SHARE": "Provide the most recent annual sales breakdown of food versus alcohol.",
+    "SOLID_FUEL_COOKING": "Describe the solid-fuel appliances and their exhaust arrangement.",
+    "HOOD_MAINTENANCE": "Provide hood and exhaust cleaning records for the last 12 months, showing the cleaning frequency required for the cooking type.",
+    "NEW_VENTURE": "Provide management's prior restaurant experience.",
+    "PROPERTY_PROTECTION": "Describe the building's fire protection and any planned sprinkler installation.",
+    "PRIOR_LOSSES": "Describe the cause of each claim and the corrective actions taken.",
+    "RT_APPLICATION_INCONSISTENCY": "Clarify the operations described in the application that don't match the answers given.",
+    "RT_RECORDS_DISCREPANCY": "Explain the claims or records that differ from the application."
+  }
+}

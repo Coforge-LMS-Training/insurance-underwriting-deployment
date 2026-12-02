@@ -1,0 +1,451 @@
+# Implementation Plan — Multi-Agent Underwriting Pipeline
+
+**Status:** Proposed; no code implemented yet.
+**Companion files:**
+- `DOMAIN.md`: the business domain (restaurant BOP underwriting), what each agent does in business terms, the policy explained, and a full worked example. Read it before working on agents, prompts or policy.
+- `data/policy_v1.json`: the authoritative underwriting rules.
+- `assignment.md`: lab requirements, rubric, the evidence protocol and tracker for the LaTeX report.
+- `AGENTS.md`: working rules for coding agents.
+
+## 1. Objective and scope
+
+Build an insurance underwriting workflow with four independently testable, LLM-powered agents: intake, enrichment, risk scoring and recommendation. The system keeps case context, produces an auditable recommendation, captures complete execution traces, measures real cost and latency, and recovers or escalates when a dependency fails.
+
+The deliverable is a local, CLI-driven application using shared case state and centralized LangGraph orchestration.
+
+- Entirely synthetic applications, external records and underwriting policy. No real customer data or coverage decisions.
+- **Domain:** small commercial insurance, a Business Owner's Policy (BOP) for restaurants (`DOMAIN.md`). The pipeline makes the underwriting decision (approve, deny or refer); it does not calculate a premium. One location per submission, received as a structured JSON application form; no free-text email parsing or document processing. The rules are synthetic, loosely modeled on real practice, and not any carrier's guidelines.
+- Four LLM reasoning steps; validation, scoring and policy enforcement are ordinary Python.
+- Human review means a persisted, clearly identified referral. No underwriter UI or pause/resume.
+- Out of scope: frontend, cross-case memory, cloud deployment, Docker services. A message queue is optional and only after submission is complete (Section 11).
+
+## 2. Technology decisions
+
+| Layer | Choice | Reason |
+|---|---|---|
+| Runtime | Python 3.12, uv, committed `uv.lock` | Reproducible environment |
+| Orchestration | LangGraph `StateGraph` >=1.2, pinned | Explicit workflow with native retry policies, node timeouts and error handlers |
+| State and contracts | Pydantic `CaseState` and typed agent I/O models | Validated, explicit contracts |
+| Graph persistence | `langgraph-checkpoint-sqlite` (`AsyncSqliteSaver`) | Per-case checkpoints of graph state |
+| LLM | `langchain-anthropic` `ChatAnthropic`, `max_retries=0`, request timeout below the node timeout | Standard chat-model interface; LangGraph owns retries so they don't multiply |
+| Structured output | `with_structured_output(..., include_raw=True)`; record `raw.usage_metadata` first, then raise `StructuredOutputError` when `parsing_error` is set or `parsed` is `None` | Typed output plus usage metadata; `include_raw=True` does not raise on parse failure by itself, and an invalid response is still billed |
+| Prompts | Versioned files in `src/underwriting/prompts/`; `prompt_version` recorded per attempt | Every output traces back to the prompt that produced it |
+| External data | Injected provider functions over JSON fixtures for two required sources, property records and claims history, both looked up by `business_id` (`DOMAIN.md` Section 5) | Swap for real services later without touching agent logic |
+| Tracing | Langfuse Cloud `CallbackHandler` (`langfuse.langchain`), OpenTelemetry-based | Visual case-level traces with token usage |
+| Structured logging | Python `logging` with one small JSON formatter: logger `underwriting.attempts` writes attempt records to `artifacts/traces.jsonl`; logger `underwriting` writes operational events (run start/end, escalations, technical failures) to stderr | One mechanism for both evidence and operations; correlation IDs on every line; no extra dependency |
+| CLI | `argparse` + Rich | Run cases, print traces and cost summaries |
+| Testing / CI | pytest, pytest-asyncio, Ruff, GitHub Actions | Deterministic offline tests and lint gates |
+| Submission report | LaTeX (`report/`), built with `latexmk`; one section per deliverable item | Updated at the end of every phase, so the PDF grows with the work; generated tables come straight from trace data |
+
+Async throughout (`ainvoke`, async agents and nodes): LangGraph node timeouts apply only to async nodes. Model ID, timeouts and max output tokens are configurable. Credentials come from environment variables; never commit secrets or checkpoint files.
+
+## 3. Architecture and state decision
+
+This section is the state/memory design record for rubric item 1. Commit it before any implementation code.
+
+| Category | Decision |
+|---|---|
+| Architecture | Modular monolith |
+| Workflow | Centralized orchestration (LangGraph) |
+| Agentic pattern | Prompt chaining |
+| Software design pattern | Adapter (injected models and data providers) |
+| State pattern | Shared case record (`CaseState`, checkpointed) with explicit typed handoffs |
+| Resilience pattern | Retry-then-escalate |
+
+```mermaid
+flowchart TD
+    A[CLI] --> B[process_application]
+    B --> I[Intake agent]
+    I -->|valid application| E[Enrichment agent]
+    I -->|blocking validation issues| H[Escalate / human review]
+    E -->|required evidence present| R[Risk scoring agent]
+    E -->|required evidence missing| H
+    R --> N[Recommendation agent]
+    N --> G[Deterministic guardrail]
+    G -->|valid| F[Finalize]
+    G -->|conflict or material uncertainty| H
+    I -.->|operational failure| H
+    E -.->|operational failure| H
+    R -.->|operational failure| H
+    N -.->|operational failure| H
+    H --> F
+    F --> Z[Return result]
+```
+
+**Routing.** Two kinds of referral, routed differently:
+- **Business referrals** (blocking validation issues, no record in a required source, guardrail conflicts) are conditional edges on case data. Referral triggers found during intake (`RT_APPLICATION_INCONSISTENCY`) and enrichment (`RT_RECORDS_DISCREPANCY`), and uncertainty found during risk scoring, are recorded and the case continues, so recommendation and the guardrail record them and every complete case passes through all four agents.
+- **Operational failures** (timeouts and invalid output after retries) are handled by each LLM node's error handler, which returns `Command(update={"failure": ...}, goto="escalate")`. Errors that shouldn't escalate (authentication, configuration, programming bugs) are re-raised, so they surface as technical failures and are never recorded as underwriting referrals (Section 8).
+
+**State decision: a shared case record with explicit typed handoffs.**
+
+Shared state is selected because the underwriting workflow is sequential, with each stage building on the evidence collected by previous stages, and because an underwriting decision must be explainable from one auditable record per case. LangGraph checkpointing provides a straightforward way to inspect and recover case state.
+
+Shared state has two known risks, and the design addresses both:
+- **Coupling:** each stage owns its fields and writes only those (see the CaseState table). No agent reads or modifies another stage's output directly.
+- **Over-exposure of data:** agents never receive the whole case record. Thin node wrappers pass each agent only the typed inputs it needs and return its output as a state update. `process_application(...)` is the single entry point.
+
+Message passing was considered. Its advantages are isolation between agents and independent scaling and deployment. They matter when agents are separate services owned by different teams or sit in different security zones, which isn't the case here. The typed handoffs already give each agent the isolation that matters. Message passing would also add messaging infrastructure, delivery guarantees and progress tracking across steps. And because recommendation needs every earlier stage's output, the messages would grow to carry the full case record anyway. Message passing remains the right pattern at the system boundary (submissions in, decisions out; Section 11), not between agents.
+
+**Memory.**
+- **Short-term:** the case record. It exists for one case and one run.
+- **Long-term:** none, by design. No agent learns from or remembers other cases. Cross-case memory would let information leak between applicants, could give two identical applications different outcomes, and would make decisions impossible to reproduce. The only cross-case knowledge is versioned and reviewable: the policy (`data/policy_v1.json`) and the prompts.
+- **Audit history:** checkpoints (the state after each step) and JSONL attempt records (every attempt, including failed ones), kept outside the agents' working state.
+
+### Identity
+
+| Identifier | Example | Purpose |
+|---|---|---|
+| `case_id` | `APP-001` | Business application identity |
+| `run_id` | UUID | One execution |
+| `thread_id` | `APP-001:{run_id}` | Checkpoint identity |
+| `trace_id` | Langfuse trace ID | Observability identity |
+
+LangGraph loads checkpoints by `thread_id`. A fresh execution always creates a new `run_id` and therefore a new thread, so it never inherits fields such as `failure` or `final_recommendation` from an earlier run. An intentional recovery reuses the previous `thread_id` and invokes the graph with `None` input, resuming from the last checkpoint. Resuming after a technical error that the error handler re-raised is a different case from resuming an interrupted run, because LangGraph also records the failed task. The Phase 0 smoke test verifies this on the installed version. Use LangGraph's own resume; don't build a custom recovery mechanism unless that test shows a real limitation. Results are saved per run, so repeated executions never overwrite each other.
+
+### CaseState
+
+| Field | Written by | Purpose |
+|---|---|---|
+| `case_id`, `run_id`, `policy_version` | Entry point | Identity and policy provenance |
+| `raw_application` | Entry point | Original submission |
+| `validated_application`, `validation_issues` | Intake | Validated application with business summary and quoted findings; missing/invalid fields |
+| `enrichment_data` | Enrichment | Property records and claims history with source IDs and availability; claim-count check; discrepancies |
+| `risk_assessment` | Risk scoring | Score, verified factors, evidence |
+| `proposed_recommendation` | Recommendation | Candidate decision and supporting evidence |
+| `final_recommendation`, `status` | Guardrail / escalation | Terminal outcome |
+| `failure`, `escalation_reason` | Error handler / escalation | Failed stage and reason |
+
+Optional fields default to `None`; each stage validates its prerequisites. Attempt records and logs are kept **outside** `CaseState`: LangGraph discards a failed attempt's writes, so anything recorded in state during a failed attempt would disappear.
+
+## 4. Agent contracts
+
+`DOMAIN.md` Section 4 describes these responsibilities in business terms; Section 7 walks one application through all of them.
+
+| Agent | Input | LLM reasoning | Deterministic checks | Output |
+|---|---|---|---|---|
+| Intake | Application JSON | Check `business_description` is consistent with the structured fields; spot exposures the fields don't capture (for example, a DJ with dancing, catering, delivery vehicles), quoting the description; write a short business summary | Schema validation; every field in policy `application_required_fields` present and valid (a missing or invalid field is a blocking issue); verify each finding's quote appears in the description; a material finding raises `RT_APPLICATION_INCONSISTENCY` | `ValidatedApplication` with summary and findings, issues |
+| Enrichment | Validated application | Flag claim descriptions that contradict the application, quoting the claim | Look up property records and claims history by `business_id`; record source IDs and availability; count claims in the lookback period and compare with `prior_claims_last_3_years`; verify quotes; a discrepancy raises `RT_RECORDS_DISCREPANCY` | `EnrichmentData` with records and discrepancies |
+| Risk scoring | Application + enrichment + policy | Classify each `FIRE-OTHER` claim as cooking-related or not, quoting the claim description; explain the result | Knockouts; all six risk factors; quote verification; score range; `requires_referral` | `RiskAssessment` |
+| Recommendation | Application + enrichment + assessment + policy | Write the underwriter memo | Decision precedence; reason codes; policy-defined information requests | `ProposedRecommendation` |
+
+**Risk-scoring rules.** The LLM never decides which rules are evaluated.
+- Code evaluates **every** rule in the policy against the structured evidence.
+- Where a rule input exists only in unstructured text (for example, whether a claim with the generic cause code `FIRE-OTHER` was cooking-related), code asks the LLM for that specific fact, and the answer must quote the claim description. A fact the LLM can't establish, or whose citation fails verification, is recorded as **unknown**. It is never dropped and never treated as zero.
+- **Score range:** code computes `score_min` and `score_max`. Verified rules contribute their points to both. An unknown input contributes its lowest possible points to `score_min` and its highest to `score_max`: an unclassified `FIRE-OTHER` claim counts 10 (other claim) in `score_min` and 20 (cooking fire) in `score_max`. If the two ends fall in different decision bands, the unknown could change the outcome, so `requires_referral` is set. Example with bands 0–30 approve, 31–60 refer, 61–100 deny: verified 15 plus one unclassified claim gives 25–35, which crosses bands, so the case is referred. Verified 55 plus the same claim gives 65–75, which is deny either way.
+- The score is calculated by code from rule results and policy weights only. The LLM explains the result and flags ambiguities.
+
+**Decision precedence** (code, in the recommendation agent):
+1. Any knockout → deny.
+2. `score_min` in the deny band → deny. Unknowns and discrepancies can only make a risk look worse, so they can't rescue it.
+3. Any referral trigger, or `requires_referral` → refer.
+4. Otherwise the band of the score decides.
+
+Reason codes come only from rules and triggers that fired. Information requests come from the policy's `information_requests` for those rules; the LLM never invents conditions or terms.
+
+`guardrail` and `escalate` are code, not LLM agents. A risk-based referral (normal business outcome) is recorded separately from an operational-failure referral. Missing data stays explicitly unknown; it is never treated as zero claims or as a rule that passed. Enrichment uses deterministic lookups, not an LLM tool loop.
+
+### Domain decisions (resolved)
+
+Drafted and documented in `DOMAIN.md` and `data/`:
+- Application: a structured JSON form whose fields are all required (policy `application_required_fields`); `business_description` is the only free text. Two record sources (property records, claims history), both keyed by `business_id`.
+- Policy v1: 3 knockouts, 2 referral triggers, 6 risk factors, decision bands (0–30 approve, 31–60 refer, 61–100 deny), unknown handling and decision precedence.
+- Test cases, all checked by hand against the policy:
+
+| Case | Business | Expected |
+|---|---|---|
+| APP-001 | Harbor Street Café | Score 0, **approve** |
+| APP-002 | Ember & Oak Trattoria | Score 55, **refer** |
+| APP-003 | Night Owl Grill & Tap | Score 75, **deny** |
+| APP-004 | Golden Lantern Kitchen | Blocking intake issues, **escalated after intake** |
+| Fault injection | APP-002, risk scoring call | Transient: recovers to refer. Persistent: retries, then escalates |
+
+The 3-year claims lookback is measured from `submitted_on`. Knockouts and referral triggers are tested with inline inputs, not fixtures.
+
+### Open decision (Phase 0)
+
+- Claude endpoint and model, dated pricing source, timeout values. If access is through a cloud platform rather than Anthropic's API, confirm the `ChatAnthropic` setup before Phase 1.
+
+## 5. Repository layout
+
+```text
+underwriting-pipeline/
+├── PLAN.md
+├── DOMAIN.md                  # business domain, agent responsibilities, worked example
+├── assignment.md              # lab requirements, rubric, PDF evidence tracker
+├── AGENTS.md                  # coding-agent working rules
+├── CLAUDE.md                  # imports AGENTS.md
+├── README.md                  # written in Phase 6
+├── pyproject.toml
+├── uv.lock
+├── .env.example
+├── .gitignore
+├── .github/workflows/ci.yml
+├── src/underwriting/
+│   ├── config.py
+│   ├── schemas.py
+│   ├── agents/
+│   │   ├── intake.py
+│   │   ├── enrichment.py
+│   │   ├── risk_scoring.py
+│   │   └── recommendation.py
+│   ├── prompts/
+│   ├── providers.py
+│   ├── llm.py                 # model factory and fault injection
+│   ├── policy.py              # loads and validates policy_v1.json
+│   ├── resilience.py          # error types and retry predicate
+│   ├── graph.py
+│   ├── service.py
+│   ├── observability.py
+│   └── cli.py
+├── data/
+│   ├── applications.json      # APP-001..004, keyed by case_id, with expected outcomes
+│   ├── external_records.json  # property records and claims history, keyed by business_id
+│   └── policy_v1.json         # authoritative underwriting rules
+├── scripts/
+│   ├── smoke_langgraph.py
+│   └── cost_report.py         # JSONL → report/generated/cost_table.tex
+├── tests/
+│   ├── unit/
+│   └── integration/
+├── report/                    # committed: the LaTeX submission report
+│   ├── report.tex             # title page + \input of each section, in deliverable order
+│   ├── sections/              # 01-state-design.tex … 08-ci.tex
+│   ├── figures/               # screenshots: 01a-…png, 02a-…png, …
+│   ├── raw/                   # tee'd terminal output behind the screenshots
+│   ├── generated/             # tables written by scripts (cost_table.tex)
+│   └── report.pdf             # the submission
+└── artifacts/                 # gitignored
+    ├── traces.jsonl
+    ├── checkpoints.sqlite
+    └── results/               # {case_id}/{run_id}.json
+```
+
+Inputs are JSON fixtures committed to git; SQLite holds only LangGraph checkpoints. Unit tests use small inline inputs, not `data/`, so editing a fixture never breaks unrelated tests.
+
+## 6. Implementation phases
+
+Phases follow the lab's Parts 1–6 and its suggested build order: the state design is decided and committed before any orchestration code; each agent is built and tested on its own; two agents are connected before the rest; tracing starts with the first connection; failure handling comes last. Phase N implements Part N. Phase 0 is setup.
+
+**The report is built as we go.** Every phase ends by updating its section of the LaTeX report (`report/`) and rebuilding `report/report.pdf`, so the PDF is always a correct partial submission. A phase is not done until its report section renders with real screenshots. The detailed steps are in the evidence protocol in `assignment.md`.
+
+Work test-first: write the failing test, make the smallest change that passes, run tests and Ruff.
+
+| Phase | Lab part | Deliverable item (report section) | Rubric points |
+|---|---|---|---:|
+| 0 | Setup | Report skeleton | — |
+| 1 | Part 1: state and memory design | 1 | 8 |
+| 2 | Part 2: standalone agents | 2 | 15 |
+| 3 | Part 3: pipeline with tracing | 3, 4, 5 | 15 + 15 + 8 |
+| 4 | Part 4: cost and latency | 6 | 12 |
+| 5 | Part 5: failure handling | 7 | 17 |
+| 6 | Part 6: CI pipeline | 8 | 10 |
+
+### Phase 0 — Setup
+
+- [ ] Review `DOMAIN.md` and the `data/` fixtures; resolve the open decision in Section 4.
+- [ ] **First commit:** `PLAN.md`, `DOMAIN.md` and `data/`, before any implementation code. This commit is the evidence that the design came first (rubric item 1).
+- [ ] Initialize the uv project, lock file, Ruff, pytest, `.env.example` and `.gitignore` (including LaTeX build files).
+- [ ] CI workflow (`ruff check`, `ruff format --check`, `pytest -m "not llm"`), running on every push from now on. Part 6 is only *captured* last; CI runs throughout.
+- [ ] Report skeleton: `report/report.tex` with one section file per deliverable item (`report/sections/01-…tex` to `08-…tex`), `report/figures/`, `report/raw/`, `report/generated/`. A missing screenshot renders as a labeled placeholder, so the report builds from day one: `latexmk -pdf -cd report/report.tex`.
+- [ ] Write `scripts/smoke_langgraph.py` and verify on the installed versions:
+  - the custom retry predicate retries `InjectedTimeout` and `StructuredOutputError` but not a plain `ValueError`;
+  - after retries run out, an error handler returning `Command(goto="escalate")` routes to `escalate`, and the failed node's normal successor never runs;
+  - an error the handler re-raises propagates out of `ainvoke` as a technical failure;
+  - a second run of the same `case_id` on a new thread starts from clean state;
+  - after a run stops on a re-raised technical error, `None` input on the same thread re-runs the failed node and does not re-run completed stages;
+  - a node run timeout raises `NodeTimeoutError`, and a `finally` block still writes the attempt record after cancellation;
+  - `runtime.execution_info.node_attempt` increments across retries;
+  - a bad structured response yields `parsing_error`, its usage is recorded, and the wrapper then raises `StructuredOutputError`;
+  - cache creation and cache read token counts in `usage_metadata` are zero;
+  - which exception classes `langchain-anthropic` raises for timeout, connection, rate-limit, 5xx and authentication errors;
+  - `AsyncSqliteSaver` readback and the Langfuse callback, with one small live call.
+
+**Exit gate:** design committed first, smoke checks pass, CI green, the skeleton report builds.
+
+### Phase 1 — Part 1: State and memory design
+
+The lab asks for two things: the choice (shared state or message passing) with its reasoning, and what data each agent reads and produces.
+
+- [ ] Confirm `PLAN.md` Section 3 (state decision, alternative considered, memory) and Section 4 (agent contracts) are final, and that the CaseState table shows which stage writes each field.
+- [ ] Any change after the first commit is a separate, clearly described commit, so the history still shows the design preceded the code.
+
+**Report, section 1:** screenshots of the state decision and rationale; the memory paragraph; the CaseState read/write table; the agent contracts table (reads and produces); `git log` showing the design commit before the first code commit.
+
+**What earns the points (8):** an explicit choice; reasoning that compares it with the alternative; per-agent reads and writes; visible proof it came before implementation.
+
+### Phase 2 — Part 2: Standalone agents
+
+The lab names the functions: `intake_agent`, `enrichment_agent`, `risk_scoring_agent` and `recommendation_agent`. Each makes an LLM call for its reasoning step and is tested with a hardcoded, known input before anything is connected.
+
+- [ ] Pydantic contracts, error types, model factory with a fake, data providers, policy loader.
+- [ ] `intake_agent`: required-field and type checks (APP-004: missing fields are blocking issues); description consistency check with quote verification (APP-002: no findings, plus a business summary); an uncaptured exposure raises `RT_APPLICATION_INCONSISTENCY`; invalid output.
+- [ ] `enrichment_agent`: property records and claims history lookups by `business_id`, provenance, missing required source, claim count in the lookback vs `prior_claims_last_3_years`, claim description contradicting the application (quote verified) raises `RT_RECORDS_DISCREPANCY`.
+- [ ] `risk_scoring_agent`: knockouts, all six risk factors, `FIRE-OTHER` classification with quote verification, unclassified claim gives a 10/20 score range, boundary values.
+- [ ] `recommendation_agent`: decision precedence, reason codes, information requests, memo.
+- [ ] One test file per agent (`tests/unit/test_intake_agent.py` and so on), each with a hardcoded input and the expected business result from `DOMAIN.md` Section 7. Fake model responses in CI; one live-model run per agent (marked `llm`), since fakes don't show the LLM reasons well.
+- [ ] Save each agent's test output with `tee` into `report/raw/`.
+
+**Exit gate:** four agents callable and tested without LangGraph, Langfuse or network in unit tests.
+
+**Report, section 2:** for each agent, the test code and its passing terminal output (`uv run pytest tests/unit/test_<agent>.py -v`); then the live-model run for all four.
+
+**What earns the points (15):** all four functions exist with the lab's names, each makes an LLM call, each has its own test with a known input, and the passing output is visible.
+
+### Phase 3 — Part 3: Connect the pipeline with tracing
+
+Follow the lab's order: connect two agents, add tracing, confirm a clear trace, then add the remaining agents one at a time.
+
+- [ ] `StateGraph(CaseState)` with the intake and enrichment nodes, the intake business-routing edge and the shared error handler; confirm enrichment receives what it needs.
+- [ ] Async SQLite checkpointing with `thread_id = {case_id}:{run_id}`; test readback.
+- [ ] Tracing for every agent: what it received, what it produced, duration and token usage. JSONL attempt records written in `finally`, outside graph state; Langfuse callback plus an explicit observation per agent with its business input and output; flush before the CLI exits.
+- [ ] Confirm the two-agent trace is clear before adding more.
+- [ ] Add `risk_scoring_agent`; confirm the handoff and its trace. Then `recommendation_agent`; confirm again.
+- [ ] Business routing: blocking intake issues and missing required evidence go to `escalate`; referral triggers and `requires_referral` continue through recommendation and the guardrail.
+- [ ] Guardrail with normal business-referral behavior.
+- [ ] `process_application(...)` and CLI: run a case by ID with a new `run_id`, write the result JSON, and print a readable trace: one panel per agent with received, produced, duration and tokens.
+- [ ] Happy-path, missing-prerequisite, guardrail, case isolation and checkpoint recovery tests (Section 9).
+- [ ] Run APP-001 to APP-003 against the live model and check against expectations (0 approve, 55 refer, 75 deny); run APP-004 and confirm it escalates after intake. Save each CLI trace output into `report/raw/`.
+
+**Exit gate:** four-stage workflow works end to end on all three cases, with complete traces.
+
+**Report:**
+- **Section 3 (pipeline code):** `CaseState`, `graph.py` (nodes, edges, routing, error handler), one node wrapper showing the typed handoff, `service.py`.
+- **Section 4 (tracing implementation):** the tracing code in `observability.py` and the node wrapper that calls it, one JSONL attempt record, one Langfuse trace view.
+- **Section 5 (full traces):** for each of APP-001, APP-002 and APP-003, the CLI trace showing all four agents, plus its Langfuse trace.
+
+**What earns the points (15 + 15 + 8):** all four agents connected through the shared case record; every step's trace shows agent, input, output, duration and tokens; three complete, legible traces. Keep screenshots readable: one case per page if needed.
+
+### Phase 4 — Part 4: Cost and latency budgeting
+
+- [ ] `scripts/cost_report.py` reads the JSONL records and writes `report/generated/cost_table.tex` (included in section 6) and a terminal summary. Numbers go straight from traces into the report, never typed by hand.
+- [ ] Per case: model, dated pricing source, per-call tokens, cost labeled measured, estimated or unknown, and end-to-end latency; plus mean and range across the three cases.
+- [ ] Cross-check against Langfuse and explain any difference.
+- [ ] Write the analysis in section 6: compare the measured numbers with stated assumed budgets for a real-time and an overnight batch use case, name the bottleneck, give a specific conclusion, and note that three samples don't establish production percentiles.
+
+**Exit gate:** reproducible numbers and a justified conclusion.
+
+**Report, section 6:** the generated cost and latency table, the terminal output of `cost_report.py`, and the written analysis.
+
+**What earns the points (12):** actual numbers from the captured traces, cost and latency per case, and a specific real-time vs batch conclusion with reasons.
+
+### Phase 5 — Part 5: Simulate and handle a failure
+
+- [ ] Retry policies with the explicit predicate, node run timeouts and error handlers on every LLM node (Section 8).
+- [ ] Fault injection in the model factory, scoped to APP-002's risk scoring call, set by environment variable: transient mode (fails N times, then succeeds) and persistent mode. Raise `InjectedTimeout`, not the built-in `TimeoutError`.
+- [ ] Failed attempts recorded in JSONL; unavailable usage recorded as unknown, not zero.
+- [ ] Non-retryable failures (authentication, configuration, programming errors) are not retried, are re-raised by the handler, and are recorded by the service as technical failures, not referrals; tested.
+- [ ] Must-have failure tests (Section 9).
+- [ ] CLI runs of both modes, saved into `report/raw/`: visible attempts with timing, escalation reason, final human-review status, no crash, and no recommendation produced in persistent mode.
+- [ ] Rerun the three normal cases; if behavior changed, refresh the cost report and mark affected report sections `stale`.
+
+**Exit gate:** normal workflow still correct; the failure demo retries then escalates; tests prove no recommendation runs after a failed risk assessment.
+
+**Report, section 7:** the fault injection code; the retry policy and error handler code; the transient run (recovers to refer); the persistent run (retries, then escalates for human review); the failure tests passing.
+
+**What earns the points (17):** the failure is deliberate and on a specific case; retries are visible; then escalation; the process doesn't crash; no incomplete or wrong recommendation is produced.
+
+### Phase 6 — Part 6: CI pipeline and submission
+
+- [ ] CI runs `uv sync --locked`, `ruff check`, `ruff format --check`, `pytest -m "not llm"` over all agent code, tests and tracing. Fakes and temporary SQLite only; the Langfuse callback is not attached when keys are absent.
+- [ ] README: setup, configuration, CLI usage, architecture summary, fault modes, limitations, production path.
+- [ ] Push the final commit and confirm CI is green on it.
+- [ ] Verify every report section against the submitted commit: for each item, `git diff <recorded sha>..HEAD -- <item files>`; recapture any item whose files changed.
+- [ ] Final read of `report/report.pdf`: items in the required order, every screenshot legible, no placeholders, no secrets.
+
+**Exit gate:** CI green on the submitted commit and `report/report.pdf` complete.
+
+**Report, section 8:** the passing GitHub Actions run on the submitted commit, with the job steps visible.
+
+**What earns the points (10):** code, tests and tracing pushed, and a passing pipeline run.
+
+## 7. Observability contract
+
+One JSONL record per agent attempt, plus a run-level summary. Monotonic clocks for durations, UTC timestamps for correlation. JSONL is authoritative for cost and latency; Langfuse is the visual trace and a cross-check.
+
+| Field | Purpose |
+|---|---|
+| `case_id`, `run_id`, `thread_id`, `trace_id`, `stage`, `attempt` | Correlation; `attempt` from `runtime.execution_info.node_attempt` |
+| `started_at`, `ended_at`, `duration_ms`, `status` | Timing and outcome: `success`, `error` or `cancelled` |
+| `input`, `output` | Business data in and out; null output on failure |
+| `model`, `prompt_version`, `input_tokens`, `output_tokens` | Provider usage and the prompt used |
+| `error_type`, `error_message`, `retryable` | Failure diagnosis |
+| `cost_usd`, `cost_status` | Calculated cost; `measured`, `estimated` or `unknown` |
+
+Write each record in a `finally` block: a node timeout cancels the coroutine with `asyncio.CancelledError`, which `except Exception` does not catch. Reaching the `finally` block isn't enough; the status must be classified explicitly. Catch `asyncio.CancelledError` separately, set `status="cancelled"`, and re-raise it. LangGraph then raises `NodeTimeoutError`, which the error handler records as the failure type. Unreported usage is unknown, not zero.
+
+```text
+call_cost_usd   = (input_tokens × input_price + output_tokens × output_price) / 1,000,000
+case_cost_usd   = sum of call costs, including retries
+case_latency_ms = monotonic end − monotonic start (measured directly, not summed from spans)
+```
+
+**Prompt caching is not enabled** (no `cache_control` in prompts), so this formula is complete. Every call records the cache creation and cache read counts from `usage_metadata.input_token_details`, and the cost report asserts they are zero. If caching is ever enabled, those categories need their own prices.
+
+Usage from failed calls counts: a response that fails structured-output parsing is still billed, so its usage is recorded before the error is raised. Timed-out calls with no usage are reported as `unknown` cost.
+
+The report shows per-case cost and latency, mean, range and the main bottleneck, compares them to stated assumed budgets, and names the changes that would alter the conclusion (for example, parallel enrichment lookups or a smaller model for intake).
+
+## 8. Failure policy
+
+Starting configuration: 3 attempts total, 1-second initial interval, exponential backoff with jitter, 60-second node run timeout, shorter request timeout on `ChatAnthropic`.
+
+| Failure | Handling |
+|---|---|
+| Timeout, connection error, rate limit, 5xx | Bounded retry, then escalate |
+| Invalid structured output | `StructuredOutputError`; bounded retry, then escalate |
+| Missing or contradictory evidence | Business referral; no retry, no invented values |
+| Authentication or configuration error | No retry; handler re-raises; service records a technical failure |
+| Programming or persistence error | No retry; handler re-raises; never reported as a decision or a saved referral |
+
+**Retry predicate.** LangGraph's default `retry_on` doesn't retry `ValueError` or `OSError` subclasses, which include Pydantic's `ValidationError` and the built-in `TimeoutError`. `resilience.py` defines `RetryableStageError` with subclasses `InjectedTimeout` and `StructuredOutputError`, and an explicit predicate that retries those, `NodeTimeoutError`, and the provider exception classes confirmed in Phase 0.
+
+**Error handler.** Each LLM node shares one handler:
+
+```python
+def handle_stage_error(state: CaseState, error: NodeError) -> Command:
+    if not should_escalate(error.error):
+        raise error.error  # auth, config, bugs: technical failure, not a referral
+    return Command(update={"failure": build_failure_record(error)}, goto="escalate")
+```
+
+An integration test asserts that `recommendation` never runs after a failed risk assessment, and that a re-raised error is recorded as a technical failure.
+
+**Persistence.** After `ainvoke` returns, the service writes `artifacts/results/{case_id}/{run_id}.json` atomically (temporary file, then rename). If checkpoint or result persistence fails, the run fails visibly; it never reports success.
+
+## 9. Testing
+
+| Level | Must-have | Stretch |
+|---|---|---|
+| Unit | Four agents against business expectations; structured-output error raising; every policy rule evaluated; each knockout and referral trigger (inline inputs); decision precedence, including `score_min` in the deny band overriding a referral trigger; a score range crossing decision bands sets `requires_referral` and a range within one band doesn't; failed-parse usage recorded; score boundaries; guardrail; cost calculation | Provider edge cases |
+| Graph integration | Intake→enrichment handoff; full workflow; missing prerequisite routes to `escalate`; transient failure recovers; persistent failure escalates and `recommendation` doesn't run; invalid output retries then escalates; non-retryable error surfaces as technical failure; guardrail forces referral; **case isolation** (two runs of one `case_id` get separate threads and results, and the second inherits nothing); **checkpoint recovery** (a run stopped by a re-raised error resumes on the same thread with `None` input without re-running completed stages) | Real node timeout |
+| Observability | Required trace fields present; failed attempts recorded | Usage completeness; no token double-counting |
+| Live model | Three cases with expected outcomes | Additional edge cases |
+
+CI is offline and deterministic. Live-model tests are marked `llm` and run manually.
+
+## 10. Definition of done
+
+- Four agents independently tested, with fakes and against the live model.
+- APP-001 to APP-003 produce the expected outcomes (approve, refer, deny) with complete traces; APP-004 escalates after intake.
+- Cost and latency come from measured calls.
+- Transient failure recovers; persistent failure retries, then escalates with no unsupported recommendation; non-retryable errors surface as technical failures.
+- Case isolation and checkpoint recovery are demonstrated by tests.
+- CI green on the submitted commit; every evidence item in `assignment.md` is `captured`; `report/report.pdf` built with no placeholders.
+
+## 11. Production path (README only, not built)
+
+- **Load leveling:** a queue in front of `process_application(...)` absorbs spikes; graph and agents don't change. Acknowledge messages only after the result is saved, and don't stack broker retries on graph retries. *Optional build:* a minimal RabbitMQ version, only after the Phase 6 exit gate is met.
+- **Durable orchestration:** for long human-review waits and multiple workers, a durable workflow engine (Temporal or the client's cloud-native equivalent).
+- **Storage:** PostgreSQL for concurrent workers; object storage for documents.
+- **Operations:** per-stage latency and backlog metrics, SLA alerts, underwriter override rate as a quality signal, circuit breakers on data sources.
+- **Governance:** prompts, policies and models promoted through an evaluation gate; restricted audit storage for full prompts and responses.
+
+## References
+
+- [LangGraph fault tolerance](https://docs.langchain.com/oss/python/langgraph/fault-tolerance): retry policies, default `retry_on`, async node timeouts, error handlers, `execution_info` (v1.2+).
+- [LangGraph nodes](https://docs.langchain.com/oss/python/langgraph/graph-api-nodes): `add_node(retry_policy=..., timeout=..., error_handler=...)`.
+- [AsyncSqliteSaver](https://reference.langchain.com/python/langgraph.checkpoint.sqlite/aio/AsyncSqliteSaver).
+- [ChatAnthropic structured output](https://reference.langchain.com/python/langchain-anthropic/chat_models/ChatAnthropic/with_structured_output).
+- [Langfuse LangGraph integration](https://langfuse.com/integrations/frameworks/langgraph).
+- [Langfuse token and cost tracking](https://langfuse.com/docs/observability/features/token-and-cost-tracking).
+- [Anthropic — Building Effective Agents](https://www.anthropic.com/engineering/building-effective-agents) (assigned reading).
