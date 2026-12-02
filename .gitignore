@@ -224,3 +224,6 @@ __marimo__/
 
 # Runtime outputs: traces, checkpoints, results
 artifacts/
+
+# Local only: the report, its screenshots and report.pdf are never uploaded
+report/

@@ -35,7 +35,7 @@ The deliverable is a local, CLI-driven application using shared case state and c
 | Structured logging | Python `logging` with one small JSON formatter: logger `underwriting.attempts` writes attempt records to `artifacts/traces.jsonl`; logger `underwriting` writes operational events (run start/end, escalations, technical failures) to stderr | One mechanism for both evidence and operations; correlation IDs on every line; no extra dependency |
 | CLI | `argparse` + Rich | Run cases, print traces and cost summaries |
 | Testing / CI | pytest, pytest-asyncio, Ruff, GitHub Actions | Deterministic offline tests and lint gates |
-| Submission report | LaTeX (`report/`), built with `latexmk`; one section per deliverable item | Updated at the end of every phase, so the PDF grows with the work; generated tables come straight from trace data |
+| Submission report | LaTeX (`report/report.tex`, local only), built with `latexmk`; one section per deliverable item; images from `report/screenshots/` | Updated at the end of every phase, so the PDF grows with the work; generated tables come straight from trace data; nothing in `report/` is committed |
 
 Async throughout (`ainvoke`, async agents and nodes): LangGraph node timeouts apply only to async nodes. Model ID, timeouts and max output tokens are configurable. Credentials come from environment variables; never commit secrets or checkpoint files.
 
@@ -207,11 +207,9 @@ underwriting-pipeline/
 ├── tests/
 │   ├── unit/
 │   └── integration/
-├── report/                    # committed: the LaTeX submission report
-│   ├── report.tex             # title page + \input of each section, in deliverable order
-│   ├── sections/              # 01-state-design.tex … 08-ci.tex
-│   ├── figures/               # screenshots: 01a-…png, 02a-…png, …
-│   ├── raw/                   # tee'd terminal output behind the screenshots
+├── report/                    # gitignored, local only: nothing in it is committed
+│   ├── screenshots/           # the user's screenshots, named <section>-<what>.png (e.g. 02-intake-tests.png)
+│   ├── report.tex             # one file: title page and one section per deliverable item; images from screenshots/
 │   ├── generated/             # tables written by scripts (cost_table.tex)
 │   └── report.pdf             # the submission
 └── artifacts/                 # gitignored
@@ -226,7 +224,7 @@ Inputs are JSON fixtures committed to git; SQLite holds only LangGraph checkpoin
 
 Phases follow the lab's Parts 1–6 and its suggested build order: the state design is decided and committed before any orchestration code; each agent is built and tested on its own; two agents are connected before the rest; tracing starts with the first connection; failure handling comes last. Phase N implements Part N. Phase 0 is setup.
 
-**The report is built as we go.** Every phase ends by updating its section of the LaTeX report (`report/`) and rebuilding `report/report.pdf`, so the PDF is always a correct partial submission. A phase is not done until its report section renders with real screenshots. The detailed steps are in the evidence protocol in `assignment.md`.
+**The report is built as we go.** At the end of every phase, the agent lists the screenshots needed and their file names; the user takes them and saves them in `report/screenshots/`; the agent then updates that phase's section of `report/report.tex` and rebuilds `report/report.pdf`, so the PDF is always a correct partial submission. Everything in `report/` stays local and is never committed. A phase is not done until its report section renders with real screenshots. The detailed steps are in the evidence protocol in `assignment.md`.
 
 Work test-first: write the failing test, make the smallest change that passes, run tests and Ruff.
 
@@ -244,9 +242,9 @@ Work test-first: write the failing test, make the smallest change that passes, r
 
 - [ ] Review `DOMAIN.md` and the `data/` fixtures; resolve the open decision in Section 4.
 - [ ] **First commit:** `PLAN.md`, `DOMAIN.md` and `data/`, before any implementation code. This commit is the evidence that the design came first (rubric item 1).
-- [ ] Initialize the uv project, lock file, Ruff, pytest, `.env.example` and `.gitignore` (including LaTeX build files).
+- [ ] Initialize the uv project, lock file, Ruff, pytest, `.env.example` and `.gitignore` (`report/`, `artifacts/`).
 - [ ] CI workflow (`ruff check`, `ruff format --check`, `pytest -m "not llm"`), running on every push from now on. Part 6 is only *captured* last; CI runs throughout.
-- [ ] Report skeleton: `report/report.tex` with one section file per deliverable item (`report/sections/01-…tex` to `08-…tex`), `report/figures/`, `report/raw/`, `report/generated/`. A missing screenshot renders as a labeled placeholder, so the report builds from day one: `latexmk -pdf -cd report/report.tex`.
+- [ ] Report skeleton (local only): `report/report.tex` with one section per deliverable item, reading images from `report/screenshots/`. A missing screenshot renders as a labeled placeholder, so the report builds from day one: `latexmk -pdf -cd report/report.tex`.
 - [ ] Write `scripts/smoke_langgraph.py` and verify on the installed versions:
   - the custom retry predicate retries `InjectedTimeout` and `StructuredOutputError` but not a plain `ValueError`;
   - after retries run out, an error handler returning `Command(goto="escalate")` routes to `escalate`, and the failed node's normal successor never runs;
@@ -283,7 +281,7 @@ The lab names the functions: `intake_agent`, `enrichment_agent`, `risk_scoring_a
 - [ ] `risk_scoring_agent`: knockouts, all six risk factors, `FIRE-OTHER` classification with quote verification, unclassified claim gives a 10/20 score range, boundary values.
 - [ ] `recommendation_agent`: decision precedence, reason codes, information requests, memo.
 - [ ] One test file per agent (`tests/unit/test_intake_agent.py` and so on), each with a hardcoded input and the expected business result from `DOMAIN.md` Section 7. Fake model responses in CI; one live-model run per agent (marked `llm`), since fakes don't show the LLM reasons well.
-- [ ] Save each agent's test output with `tee` into `report/raw/`.
+- [ ] Screenshot each agent's passing test output into `report/screenshots/`.
 
 **Exit gate:** four agents callable and tested without LangGraph, Langfuse or network in unit tests.
 
@@ -304,7 +302,7 @@ Follow the lab's order: connect two agents, add tracing, confirm a clear trace, 
 - [ ] Guardrail with normal business-referral behavior.
 - [ ] `process_application(...)` and CLI: run a case by ID with a new `run_id`, write the result JSON, and print a readable trace: one panel per agent with received, produced, duration and tokens.
 - [ ] Happy-path, missing-prerequisite, guardrail, case isolation and checkpoint recovery tests (Section 9).
-- [ ] Run APP-001 to APP-003 against the live model and check against expectations (0 approve, 55 refer, 75 deny); run APP-004 and confirm it escalates after intake. Save each CLI trace output into `report/raw/`.
+- [ ] Run APP-001 to APP-003 against the live model and check against expectations (0 approve, 55 refer, 75 deny); run APP-004 and confirm it escalates after intake. Screenshot each CLI trace into `report/screenshots/`.
 
 **Exit gate:** four-stage workflow works end to end on all three cases, with complete traces.
 
@@ -335,7 +333,7 @@ Follow the lab's order: connect two agents, add tracing, confirm a clear trace, 
 - [ ] Failed attempts recorded in JSONL; unavailable usage recorded as unknown, not zero.
 - [ ] Non-retryable failures (authentication, configuration, programming errors) are not retried, are re-raised by the handler, and are recorded by the service as technical failures, not referrals; tested.
 - [ ] Must-have failure tests (Section 9).
-- [ ] CLI runs of both modes, saved into `report/raw/`: visible attempts with timing, escalation reason, final human-review status, no crash, and no recommendation produced in persistent mode.
+- [ ] CLI runs of both modes, screenshotted into `report/screenshots/`: visible attempts with timing, escalation reason, final human-review status, no crash, and no recommendation produced in persistent mode.
 - [ ] Rerun the three normal cases; if behavior changed, refresh the cost report and mark affected report sections `stale`.
 
 **Exit gate:** normal workflow still correct; the failure demo retries then escalates; tests prove no recommendation runs after a failed risk assessment.
