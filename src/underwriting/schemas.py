@@ -3,7 +3,7 @@
 from datetime import date
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SerializeAsAny
 
 # Free text with at least one non-whitespace character.
 Text = Annotated[str, Field(pattern=r"\S")]
@@ -71,8 +71,21 @@ class IntakeReasoning(_Contract):
     findings: list[Finding]
 
 
+class ClaimFinding(Finding):
+    """An enrichment finding: it also names the claim whose description it quotes."""
+
+    claim_id: str | None
+
+
+class EnrichmentReasoning(_Contract):
+    """The enrichment LLM's structured output."""
+
+    findings: list[ClaimFinding]
+
+
 class DiscardedFinding(_Contract):
-    finding: Finding
+    # SerializeAsAny keeps a ClaimFinding's claim_id when the record is saved.
+    finding: SerializeAsAny[Finding]
     reason: str
 
 
@@ -89,3 +102,46 @@ class IntakeResult(_Contract):
 
     validated_application: ValidatedApplication | None
     validation_issues: list[ValidationIssue]
+
+
+class PropertyRecord(_Contract):
+    """A property record. Only record_id is required: a missing field makes the rule that
+    needs it unknown (policy `unknown_handling`), it doesn't escalate the case."""
+
+    record_id: str
+    year_built: int | None = None
+    construction: str | None = None
+    sprinklered: bool | None = None
+    protection_class: int | None = Field(default=None, ge=1, le=10)
+
+
+class Claim(_Contract):
+    claim_id: str
+    date_of_loss: date
+    coverage: str
+    # A claim may have no cause code; risk scoring then classifies it from the description.
+    cause_code: str | None = None
+    amount_paid: int = Field(ge=0)
+    description: str
+
+
+class ClaimsHistory(_Contract):
+    record_id: str
+    claims: list[Claim]
+
+
+class EnrichmentData(_Contract):
+    """The records found for the business and what enrichment concluded from them.
+
+    A required source with no record is listed in `missing_sources`; the case is then
+    escalated (ESC_MISSING_RECORDS), and the lookback, findings and triggers stay empty.
+    """
+
+    property_record: PropertyRecord | None
+    claims_history: ClaimsHistory | None
+    missing_sources: list[str]
+    claims_in_lookback: list[Claim]
+    undeclared_claims: int
+    findings: list[ClaimFinding]
+    discarded_findings: list[DiscardedFinding]
+    referral_triggers: list[str]

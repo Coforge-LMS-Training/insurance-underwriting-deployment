@@ -47,6 +47,7 @@ class Policy(_PolicyModel):
     policy_id: str
     policy_version: str
     required_inputs: RequiredInputs
+    loss_lookback_years: int
     finding_categories: FindingCategories
 
 
