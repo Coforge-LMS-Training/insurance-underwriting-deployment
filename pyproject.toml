@@ -16,6 +16,9 @@ dependencies = [
     "rich>=15",
 ]
 
+[project.scripts]
+underwriting = "underwriting.cli:main"
+
 [dependency-groups]
 dev = [
     "pytest>=9.2",

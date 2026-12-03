@@ -1,6 +1,6 @@
 # Implementation Plan — Multi-Agent Underwriting Pipeline
 
-**Status:** Phases 0–2 complete (setup, state and memory design, the four agents); Phase 3 (pipeline with tracing) in progress: intake and enrichment connected, with checkpoints and tracing.
+**Status:** Phases 0–2 complete (setup, state and memory design, the four agents); Phase 3 (pipeline with tracing) built and run live: four agents, guardrail, checkpoints, tracing, service and CLI. Phase 3 screenshots and report section pending.
 **Companion files:**
 - `DOMAIN.md`: the business domain (restaurant BOP underwriting), what each agent does in business terms, the policy explained, and a full worked example. Read it before working on agents, prompts or policy.
 - `data/policy_v1.json`: the authoritative underwriting rules.
@@ -308,14 +308,14 @@ Follow the lab's order: connect two agents, add tracing, confirm a clear trace, 
 
 - [x] `StateGraph(CaseState)` with the intake and enrichment nodes, the intake business-routing edge and the shared error handler; confirm enrichment receives what it needs.
 - [x] Async SQLite checkpointing with `thread_id = {case_id}:{run_id}`; test readback.
-- [ ] Tracing for every agent: what it received, what it produced, duration and token usage. JSONL attempt records written in `finally`, outside graph state; Langfuse callback plus an explicit observation per agent with its business input and output; flush before the CLI exits.
+- [x] Tracing for every agent: what it received, what it produced, duration and token usage. JSONL attempt records written in `finally`, outside graph state; Langfuse callback plus an explicit observation per agent with its business input and output; flush before the CLI exits.
 - [x] Confirm the two-agent trace is clear before adding more.
 - [x] Add `risk_scoring_agent`; confirm the handoff and its trace. Then `recommendation_agent`; confirm again (2026-12-03: APP-001 to APP-003 live through all four agents give approve 0, refer 55, deny 75, one Langfuse trace each).
 - [x] Business routing: blocking intake issues and missing required evidence go to `escalate`; referral triggers and `requires_referral` continue through recommendation and the guardrail.
 - [x] Guardrail with normal business-referral behavior: a failed check forces a referral that lists what failed, never an escalation (2026-12-03: APP-001 to APP-003 live end with approve, refer, deny and no findings; APP-004 escalates after intake).
-- [ ] `process_application(...)` and CLI: run a case by ID with a new `run_id`, write the result JSON, and print a readable trace: one panel per agent with received, produced, duration and tokens.
-- [ ] Happy-path, missing-prerequisite, guardrail, case isolation and checkpoint recovery tests (Section 9).
-- [ ] Run APP-001 to APP-003 against the live model and check against expectations (0 approve, 55 refer, 75 deny); run APP-004 and confirm it escalates after intake. Screenshot each CLI trace into `report/screenshots/`.
+- [x] `process_application(...)` and CLI: run a case by ID with a new `run_id`, write the result JSON, and print a readable trace: one panel per agent with received, produced, duration and tokens. Panels are compact by default (one line per field); `--full` prints the complete JSON.
+- [x] Happy-path, missing-prerequisite, guardrail, case isolation and checkpoint recovery tests (Section 9).
+- [ ] Run APP-001 to APP-003 against the live model and check against expectations (0 approve, 55 refer, 75 deny); run APP-004 and confirm it escalates after intake. Screenshot each CLI trace into `report/screenshots/`. (2026-12-03: `uv run underwriting run APP-001 APP-002 APP-003 APP-004` gives approve 0, refer 55, deny 75 and `ESC_INCOMPLETE_APPLICATION`; screenshots pending.)
 
 **Exit gate:** four-stage workflow works end to end on all three cases, with complete traces.
 

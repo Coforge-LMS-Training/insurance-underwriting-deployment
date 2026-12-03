@@ -86,6 +86,10 @@ class Tracer:
     write: RecordWriter
     langfuse: Langfuse | None = None
 
+    def trace_id(self) -> str | None:
+        """The current Langfuse trace, so records and results can link to it."""
+        return self.langfuse.get_current_trace_id() if self.langfuse else None
+
     @contextmanager
     def trace_run(self, case_id: str, run_id: str, *, input: Any) -> Generator[Run]:
         """One Langfuse trace per run, so every attempt in it lands in the same trace.
@@ -159,7 +163,7 @@ class Tracer:
                         case_id=case["case_id"],
                         run_id=case["run_id"],
                         thread_id=execution.thread_id,
-                        trace_id=self.langfuse.get_current_trace_id() if self.langfuse else None,
+                        trace_id=self.trace_id(),
                         stage=stage,
                         attempt=execution.node_attempt,
                         started_at=started_at,

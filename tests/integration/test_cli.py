@@ -21,11 +21,11 @@ def _text(renderable: RenderableType) -> str:
 
 
 async def _printed(
-    tmp_path, scripted: ScriptedAdapter | None = None, **options
+    tmp_path, scripted: ScriptedAdapter | None = None, *, full: bool = False, **options
 ) -> tuple[str, list[AttemptRecord]]:
     attempts: list[AttemptRecord] = []
     result = await process(tmp_path, scripted, attempts=attempts, **options)
-    return _text(render_run(result, attempts)), attempts
+    return _text(render_run(result, attempts, full=full)), attempts
 
 
 def _panels(text: str) -> list[tuple[str, str]]:
@@ -49,6 +49,14 @@ def test_cli_resume_command_takes_a_case_id_and_run_id():
 def test_cli_unknown_case_id_exits_with_a_usage_error():
     # Fails before any configuration is read or any model is called.
     assert main(["run", "APP-999"]) == 2
+
+
+def test_cli_run_command_prints_compact_panels_by_default():
+    assert parse_args(["run", "APP-002"]).full is False
+
+
+def test_cli_full_flag_asks_for_complete_panels():
+    assert parse_args(["run", "--full", "APP-002"]).full is True
 
 
 def test_cli_without_langfuse_keys_has_no_langfuse_client():
@@ -127,3 +135,19 @@ async def test_cli_outcome_shows_the_escalation_reason(tmp_path):
     )
 
     assert "Escalated: ESC_INCOMPLETE_APPLICATION" in text
+
+
+# Compact panels by default; --full prints the complete JSON
+
+
+async def test_cli_compact_trace_prints_each_field_on_one_line(tmp_path):
+    # Recommendation's validated_application is nested; compact prints it inline.
+    text, _ = await _printed(tmp_path)
+
+    assert '"validated_application": {"' in text
+
+
+async def test_cli_full_trace_prints_nested_fields_as_indented_json(tmp_path):
+    text, _ = await _printed(tmp_path, full=True)
+
+    assert re.search(r'"validated_application": \{\s*│', text)
