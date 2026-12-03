@@ -1,6 +1,6 @@
 # Implementation Plan — Multi-Agent Underwriting Pipeline
 
-**Status:** Proposed; no code implemented yet.
+**Status:** Phase 0 (setup) complete; Phase 1 (state and memory design) in progress.
 **Companion files:**
 - `DOMAIN.md`: the business domain (restaurant BOP underwriting), what each agent does in business terms, the policy explained, and a full worked example. Read it before working on agents, prompts or policy.
 - `data/policy_v1.json`: the authoritative underwriting rules.
@@ -17,7 +17,7 @@ The deliverable is a local, CLI-driven application using shared case state and c
 - **Domain:** small commercial insurance, a Business Owner's Policy (BOP) for restaurants (`DOMAIN.md`). The pipeline makes the underwriting decision (approve, deny or refer); it does not calculate a premium. One location per submission, received as a structured JSON application form; no free-text email parsing or document processing. The rules are synthetic, loosely modeled on real practice, and not any carrier's guidelines.
 - Four LLM reasoning steps; validation, scoring and policy enforcement are ordinary Python.
 - Human review means a persisted, clearly identified referral. No underwriter UI or pause/resume.
-- Out of scope: frontend, cross-case memory, cloud deployment, Docker services. A message queue is optional and only after submission is complete (Section 11).
+- Out of scope: frontend, cross-case memory, cloud deployment. Docker only runs the pipeline and builds the report locally (`Dockerfile`, `compose.yaml`); it isn't a deployment. A message queue is optional and only after submission is complete (Section 11).
 
 ## 2. Technology decisions
 
@@ -35,7 +35,7 @@ The deliverable is a local, CLI-driven application using shared case state and c
 | Structured logging | Python `logging` with one small JSON formatter: logger `underwriting.attempts` writes attempt records to `artifacts/traces.jsonl`; logger `underwriting` writes operational events (run start/end, escalations, technical failures) to stderr | One mechanism for both evidence and operations; correlation IDs on every line; no extra dependency |
 | CLI | `argparse` + Rich | Run cases, print traces and cost summaries |
 | Testing / CI | pytest, pytest-asyncio, Ruff, GitHub Actions | Deterministic offline tests and lint gates |
-| Submission report | LaTeX (`report/report.tex`, local only), built with `latexmk`; one section per deliverable item; images from `report/screenshots/` | Updated at the end of every phase, so the PDF grows with the work; generated tables come straight from trace data; nothing in `report/` is committed |
+| Submission report | LaTeX (`report/report.tex`, local only), built with `latexmk` in a TeX Live container (`docker compose run --rm report`); one section per deliverable item; images from `report/screenshots/` | Updated at the end of every phase, so the PDF grows with the work; generated tables come straight from trace data; nothing in `report/` is committed |
 
 Async throughout (`ainvoke`, async agents and nodes): LangGraph node timeouts apply only to async nodes. Model ID, timeouts and max output tokens are configurable. Credentials come from environment variables; never commit secrets or checkpoint files.
 
@@ -72,8 +72,8 @@ flowchart TD
     F --> Z[Return result]
 ```
 
-**Routing.** Two kinds of referral, routed differently:
-- **Business referrals** (blocking validation issues, no record in a required source, guardrail conflicts) are conditional edges on case data. Referral triggers found during intake (`RT_APPLICATION_INCONSISTENCY`) and enrichment (`RT_RECORDS_DISCREPANCY`), and uncertainty found during risk scoring, are recorded and the case continues, so recommendation and the guardrail record them and every complete case passes through all four agents.
+**Routing.** Two kinds of escalation, routed differently:
+- **Business escalations** (blocking validation issues, no record in a required source, guardrail conflicts) are conditional edges on case data. Referral triggers found during intake (`RT_APPLICATION_INCONSISTENCY`) and enrichment (`RT_RECORDS_DISCREPANCY`), and uncertainty found during risk scoring, are recorded and the case continues, so recommendation and the guardrail record them and every complete case passes through all four agents.
 - **Operational failures** (timeouts and invalid output after retries) are handled by each LLM node's error handler, which returns `Command(update={"failure": ...}, goto="escalate")`. Errors that shouldn't escalate (authentication, configuration, programming bugs) are re-raised, so they surface as technical failures and are never recorded as underwriting referrals (Section 8).
 
 **State decision: a shared case record with explicit typed handoffs.**
@@ -104,16 +104,16 @@ LangGraph loads checkpoints by `thread_id`. A fresh execution always creates a n
 
 ### CaseState
 
-| Field | Written by | Purpose |
-|---|---|---|
-| `case_id`, `run_id`, `policy_version` | Entry point | Identity and policy provenance |
-| `raw_application` | Entry point | Original submission |
-| `validated_application`, `validation_issues` | Intake | Validated application with business summary and quoted findings; missing/invalid fields |
-| `enrichment_data` | Enrichment | Property records and claims history with source IDs and availability; claim-count check; discrepancies |
-| `risk_assessment` | Risk scoring | Score, verified factors, evidence |
-| `proposed_recommendation` | Recommendation | Candidate decision and supporting evidence |
-| `final_recommendation`, `status` | Guardrail / escalation | Terminal outcome |
-| `failure`, `escalation_reason` | Error handler / escalation | Failed stage and reason |
+| Field | Written by | Read by | Purpose |
+|---|---|---|---|
+| `case_id`, `run_id`, `policy_version` | Entry point | Every node wrapper (trace correlation); entry point (result file) | Identity and policy provenance |
+| `raw_application` | Entry point | Intake | Original submission |
+| `validated_application`, `validation_issues` | Intake | Enrichment, risk scoring, recommendation (`validated_application`); intake routing edge and escalate (`validation_issues`) | Validated application with business summary and quoted findings; missing/invalid fields |
+| `enrichment_data` | Enrichment | Enrichment routing edge, risk scoring, recommendation | Property records and claims history with source IDs and availability; claim-count check; discrepancies |
+| `risk_assessment` | Risk scoring | Recommendation, guardrail | Score, verified factors, evidence |
+| `proposed_recommendation` | Recommendation | Guardrail | Candidate decision and supporting evidence |
+| `final_recommendation`, `status` | Guardrail / escalate | Entry point (result file, CLI) | Terminal outcome |
+| `failure`, `escalation_reason` | Error handler / escalate | Escalate; entry point | Failed stage and reason |
 
 Optional fields default to `None`; each stage validates its prerequisites. Attempt records and logs are kept **outside** `CaseState`: LangGraph discards a failed attempt's writes, so anything recorded in state during a failed attempt would disappear.
 
@@ -123,9 +123,9 @@ Optional fields default to `None`; each stage validates its prerequisites. Attem
 
 | Agent | Input | LLM reasoning | Deterministic checks | Output |
 |---|---|---|---|---|
-| Intake | Application JSON | Check `business_description` is consistent with the structured fields; spot exposures the fields don't capture (for example, a DJ with dancing, catering, delivery vehicles), quoting the description; write a short business summary | Schema validation; every field in policy `application_required_fields` present and valid (a missing or invalid field is a blocking issue); verify each finding's quote appears in the description; a material finding raises `RT_APPLICATION_INCONSISTENCY` | `ValidatedApplication` with summary and findings, issues |
-| Enrichment | Validated application | Flag claim descriptions that contradict the application, quoting the claim | Look up property records and claims history by `business_id`; record source IDs and availability; count claims in the lookback period and compare with `prior_claims_last_3_years`; verify quotes; a discrepancy raises `RT_RECORDS_DISCREPANCY` | `EnrichmentData` with records and discrepancies |
-| Risk scoring | Application + enrichment + policy | Classify each `FIRE-OTHER` claim as cooking-related or not, quoting the claim description; explain the result | Knockouts; all six risk factors; quote verification; score range; `requires_referral` | `RiskAssessment` |
+| Intake | Application JSON | Report findings in `business_description`, only in the closed intake categories (policy `finding_categories.intake`: a cooking type or alcohol answer the text contradicts, or an exposure the fields don't capture, such as a DJ with dancing, catering or delivery vehicles), each with a verbatim quote; write a short business summary | Schema validation; every field in policy `application_required_fields` present and valid (a missing or invalid field is a blocking issue); verify each finding's category, fields, quote and precondition; a verified finding raises `RT_APPLICATION_INCONSISTENCY` | `ValidatedApplication` with summary and findings, issues |
+| Enrichment | Validated application | Report claim descriptions that contradict the application, only in the closed enrichment categories (policy `finding_categories.enrichment`), each with the claim ID and a verbatim quote | Look up property records and claims history by `business_id`; record source IDs and availability; count claims in the lookback period and compare with `prior_claims_last_3_years`; verify each finding; a verified finding or a claim-count mismatch raises `RT_RECORDS_DISCREPANCY` | `EnrichmentData` with records and discrepancies |
+| Risk scoring | Application + enrichment + policy | Classify each `FIRE-OTHER` claim, or claim with no cause code, as cooking-related or not, quoting the claim description; explain the result | Knockouts; all six risk factors; quote verification; score range; `requires_referral` | `RiskAssessment` |
 | Recommendation | Application + enrichment + assessment + policy | Write the underwriter memo | Decision precedence; reason codes; policy-defined information requests | `ProposedRecommendation` |
 
 **Risk-scoring rules.** The LLM never decides which rules are evaluated.
@@ -142,7 +142,7 @@ Optional fields default to `None`; each stage validates its prerequisites. Attem
 
 Reason codes come only from rules and triggers that fired. Information requests come from the policy's `information_requests` for those rules; the LLM never invents conditions or terms.
 
-`guardrail` and `escalate` are code, not LLM agents. A risk-based referral (normal business outcome) is recorded separately from an operational-failure referral. Missing data stays explicitly unknown; it is never treated as zero claims or as a rule that passed. Enrichment uses deterministic lookups, not an LLM tool loop.
+`guardrail` and `escalate` are code, not LLM agents. A risk-based referral (a normal business outcome) is recorded separately from an operational escalation (`ESC_STAGE_FAILURE`). Missing data stays explicitly unknown; it is never treated as zero claims or as a rule that passed. Enrichment uses deterministic lookups, not an LLM tool loop.
 
 ### Domain decisions (resolved)
 
@@ -209,8 +209,8 @@ underwriting-pipeline/
 │   ├── observability.py
 │   └── cli.py
 ├── data/
-│   ├── applications.json      # APP-001..004, keyed by case_id, with expected outcomes
-│   ├── external_records.json  # property records and claims history, keyed by business_id
+│   ├── applications.json      # APP-001..004 under `cases`, keyed by case_id, with expected outcomes
+│   ├── external_records.json  # property_records and claims_history, each keyed by business_id
 │   └── policy_v1.json         # authoritative underwriting rules
 ├── scripts/
 │   ├── smoke_langgraph.py
@@ -277,8 +277,8 @@ Work test-first: write the failing test, make the smallest change that passes, r
 
 The lab asks for two things: the choice (shared state or message passing) with its reasoning, and what data each agent reads and produces.
 
-- [ ] Confirm `PLAN.md` Section 3 (state decision, alternative considered, memory) and Section 4 (agent contracts) are final, and that the CaseState table shows which stage writes each field.
-- [ ] Any change after the first commit is a separate, clearly described commit, so the history still shows the design preceded the code.
+- [x] Confirm `PLAN.md` Section 3 (state decision, alternative considered, memory) and Section 4 (agent contracts) are final, and that the CaseState table shows which stage writes and reads each field.
+- [x] Any change after the first commit is a separate, clearly described commit, so the history still shows the design preceded the code.
 
 **Report, section 1:** screenshots of the state decision and rationale; the memory paragraph; the CaseState read/write table; the agent contracts table (reads and produces); `git log` showing the design commit before the first code commit.
 
@@ -288,7 +288,7 @@ The lab asks for two things: the choice (shared state or message passing) with i
 
 The lab names the functions: `intake_agent`, `enrichment_agent`, `risk_scoring_agent` and `recommendation_agent`. Each makes an LLM call for its reasoning step and is tested with a hardcoded, known input before anything is connected.
 
-- [ ] Pydantic contracts, error types, model factory with a fake, data providers, policy loader.
+- [ ] Pydantic contracts, data providers, policy loader. (Error types, the model adapter factory and its fakes exist since Phase 0.)
 - [ ] `intake_agent`: required-field and type checks (APP-004: missing fields are blocking issues); description consistency check with quote verification (APP-002: no findings, plus a business summary); an uncaptured exposure raises `RT_APPLICATION_INCONSISTENCY`; invalid output.
 - [ ] `enrichment_agent`: property records and claims history lookups by `business_id`, provenance, missing required source, claim count in the lookback vs `prior_claims_last_3_years`, claim description contradicting the application (quote verified) raises `RT_RECORDS_DISCREPANCY`.
 - [ ] `risk_scoring_agent`: knockouts, all six risk factors, `FIRE-OTHER` classification with quote verification, unclassified claim gives a 10/20 score range, boundary values.
@@ -404,7 +404,7 @@ Starting configuration: 3 attempts total, 1-second initial interval, exponential
 |---|---|
 | Timeout, connection error, rate limit, 5xx | Bounded retry, then escalate |
 | Invalid structured output | `StructuredOutputError`; bounded retry, then escalate |
-| Missing or contradictory evidence | Business referral; no retry, no invented values |
+| Missing or contradictory evidence | Business outcome, no retry, no invented values: a missing record escalates (`ESC_MISSING_RECORDS`); a contradiction raises a referral trigger (`RT_RECORDS_DISCREPANCY`) |
 | Authentication or configuration error | No retry; handler re-raises; service records a technical failure |
 | Programming or persistence error | No retry; handler re-raises; never reported as a decision or a saved referral |
 
@@ -414,7 +414,7 @@ Starting configuration: 3 attempts total, 1-second initial interval, exponential
 
 ```python
 def handle_stage_error(state: CaseState, error: NodeError) -> Command:
-    if not should_escalate(error.error):
+    if not is_retryable(error.error):
         raise error.error  # auth, config, bugs: technical failure, not a referral
     return Command(update={"failure": build_failure_record(error)}, goto="escalate")
 ```
