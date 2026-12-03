@@ -4,19 +4,17 @@ Agents never see the case record: each node wrapper passes its agent only the ty
 needs and returns the agent's output as a state update (PLAN.md Section 3).
 """
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, TypedDict
+from typing import Any, Literal, Required, TypedDict
 
 import aiosqlite
-from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.errors import NodeError
 from langgraph.graph import END, START, StateGraph
-from langgraph.graph.state import CompiledStateGraph
 from langgraph.runtime import Runtime
 from langgraph.types import Command, RetryPolicy
 from pydantic import BaseModel
@@ -43,13 +41,20 @@ ESC_MISSING_RECORDS = "ESC_MISSING_RECORDS"
 ESC_STAGE_FAILURE = "ESC_STAGE_FAILURE"
 
 
-class CaseState(TypedDict, total=False):
-    """The shared case record. Each stage writes only its own fields (PLAN.md CaseState)."""
+# A node returns only the fields it writes; LangGraph merges them into the CaseState.
+type CaseUpdate = dict[str, Any]
 
-    case_id: str
-    run_id: str
-    policy_version: str
-    raw_application: dict[str, Any]
+
+class CaseState(TypedDict, total=False):
+    """The shared case record. Each stage writes only its own fields (PLAN.md CaseState).
+
+    The entry point always sets the four Required fields; the others appear as stages run.
+    """
+
+    case_id: Required[str]
+    run_id: Required[str]
+    policy_version: Required[str]
+    raw_application: Required[dict[str, Any]]
     validated_application: ValidatedApplication | None
     validation_issues: list[ValidationIssue]
     enrichment_data: EnrichmentData | None
@@ -72,7 +77,7 @@ def _ignore_usage(_: ModelUsage) -> None:
     pass
 
 
-async def intake_node(state: CaseState, runtime: Runtime[Dependencies]) -> CaseState:
+async def intake_node(state: CaseState, runtime: Runtime[Dependencies]) -> CaseUpdate:
     deps = runtime.context
     result = await intake_agent(
         state["raw_application"],
@@ -86,7 +91,7 @@ async def intake_node(state: CaseState, runtime: Runtime[Dependencies]) -> CaseS
     }
 
 
-async def enrichment_node(state: CaseState, runtime: Runtime[Dependencies]) -> CaseState:
+async def enrichment_node(state: CaseState, runtime: Runtime[Dependencies]) -> CaseUpdate:
     validated = state.get("validated_application")
     if validated is None:
         raise ValueError("enrichment needs a validated application; routing should prevent this")
@@ -101,7 +106,7 @@ async def enrichment_node(state: CaseState, runtime: Runtime[Dependencies]) -> C
     return {"enrichment_data": enrichment}
 
 
-async def escalate(state: CaseState) -> CaseState:
+async def escalate(state: CaseState) -> CaseUpdate:
     """Record why the case goes to human review; escalated cases never get a decision."""
     return {"status": "escalated", "escalation_reason": _escalation_reason(state)}
 
@@ -145,8 +150,8 @@ def build_graph(
     *,
     node_timeout_s: float,
     retry_policy: RetryPolicy = DEFAULT_RETRY_POLICY,
-    checkpointer: BaseCheckpointSaver | None = None,
-) -> CompiledStateGraph:
+    checkpointer: AsyncSqliteSaver | None = None,
+):
     graph = StateGraph(CaseState, context_schema=Dependencies)
     llm_stage = {
         "retry_policy": retry_policy,
@@ -182,7 +187,7 @@ def checkpoint_serializer() -> JsonPlusSerializer:
 
 
 @asynccontextmanager
-async def open_checkpointer(path: Path) -> AsyncIterator[AsyncSqliteSaver]:
+async def open_checkpointer(path: Path) -> AsyncGenerator[AsyncSqliteSaver]:
     """SQLite checkpoints with the restricted serializer (from_conn_string can't take one)."""
     async with aiosqlite.connect(path) as connection:
         yield AsyncSqliteSaver(connection, serde=checkpoint_serializer())
