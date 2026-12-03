@@ -50,12 +50,8 @@ async def risk_scoring_agent(
     the pipeline can retry or escalate them.
     """
     property_record, claims = enrichment.property_record, enrichment.claims_in_lookback
-    if (
-        enrichment.missing_sources
-        or property_record is None
-        or enrichment.claims_history is None
-        or claims is None
-    ):
+    # The None checks repeat records_complete so type checkers can narrow both values.
+    if not enrichment.records_complete or property_record is None or claims is None:
         # A routing bug, not a business outcome: missing records escalate after enrichment.
         raise ValueError("risk scoring needs both records; this case should have escalated")
 
@@ -89,10 +85,11 @@ async def risk_scoring_agent(
 
     score_min = min(policy.score_cap, sum(r.points_min for r in results))
     score_max = min(policy.score_cap, sum(r.points_max for r in results))
-    # The model explained the score before code checked its classifications. If code
-    # discarded one that asserted a cause, the explanation may repeat what was rejected.
+    # The model explained the score before code checked its classifications, so it may
+    # repeat a rejected cause or describe an unresolved claim as settled.
     explanation, source = reasoning.explanation, "model"
-    if any(d.classification.cooking_fire is not None for d in discarded):
+    unresolved = any(u.rule_id == prior_losses.id for u in unknowns)
+    if unresolved or any(d.classification.cooking_fire is not None for d in discarded):
         explanation, source = _code_explanation(results, unknowns), "code"
     return RiskAssessment(
         knockouts=knockouts,
@@ -119,7 +116,7 @@ def _code_explanation(results: list[RuleResult], unknowns: list[UnknownInput]) -
     if unknowns:
         unresolved = ", ".join(f"{u.source_id} ({u.reason_code})" for u in unknowns)
         text += f" Unresolved: {unresolved}."
-    return text + " Written by code: a model classification failed verification."
+    return text + " Written by code from the verified result."
 
 
 def _knocked_out(knockout: Knockout, application: Application, policy: Policy) -> bool:

@@ -11,6 +11,10 @@ REQUIRED_FIELDS = RAW_POLICY["required_inputs"]["application_required_fields"]
 RULE_INDEX = {rule["id"]: index for index, rule in enumerate(RAW_POLICY["rules"])}
 
 
+def _requests_without(code: str) -> dict:
+    return {key: text for key, text in RAW_POLICY["information_requests"].items() if key != code}
+
+
 def test_load_policy_default_path_reads_policy_v1():
     assert load_policy().policy_version == "v1"
 
@@ -82,6 +86,11 @@ def _policy_file(tmp_path: Path, keys: tuple, value: object) -> Path:
                 {"decision": "deny", "min_inclusive": 61, "max_inclusive": 100},
             ],
         ),
+        (("rules", RULE_INDEX["SOLID_FUEL_COOKING"], "points"), -5),
+        (("rules", RULE_INDEX["LIQUOR_SHARE"], "tiers", 0, "points"), -5),
+        (("information_requests",), _requests_without("NEW_VENTURE")),
+        (("information_requests",), _requests_without("RT_APPLICATION_INCONSISTENCY")),
+        (("information_requests",), _requests_without("UNC_PROTECTION_CLASS")),
         (
             ("decision_bands",),
             [
@@ -128,6 +137,11 @@ def _policy_file(tmp_path: Path, keys: tuple, value: object) -> Path:
         "other_claim_weighs_more_than_cooking_fire",
         "negative_loss_points",
         "middle_band_labelled_approve",
+        "negative_rule_points",
+        "negative_tier_points",
+        "rule_without_information_request",
+        "trigger_without_information_request",
+        "uncertainty_reason_without_information_request",
         "bands_in_reverse_order",
         "uncertainty_reason_missing",
         "allowed_field_not_on_application_form",

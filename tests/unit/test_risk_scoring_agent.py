@@ -627,6 +627,26 @@ async def test_risk_scoring_discarded_empty_classification_keeps_model_explanati
     assert assessment.explanation_source == "model"
 
 
+@pytest.mark.parametrize(
+    "enrichment, classifications",
+    [
+        (_enrichment(DUCT_FIRE), ()),
+        (_enrichment(DUCT_FIRE), (_classified("CLM-002-01", None, None),)),
+        (_enrichment(UNDESCRIBED_FIRE), ()),
+    ],
+    ids=["classification_omitted", "model_abstained", "claim_without_description"],
+)
+async def test_risk_scoring_unresolved_claim_replaces_model_explanation(
+    enrichment, classifications
+):
+    # The model may still describe an unresolved claim as settled.
+    reasoning = CONTRADICTED_REASONING.model_copy(update={"classifications": list(classifications)})
+
+    assessment = await _assess(enrichment=enrichment, model=_model(reasoning))
+
+    assert assessment.explanation_source == "code"
+
+
 async def test_risk_scoring_code_explanation_drops_the_unverified_claim():
     assessment = await _assess(model=_model(CONTRADICTED_REASONING))
 

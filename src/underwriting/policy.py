@@ -96,11 +96,15 @@ Knockout = Annotated[
 ]
 
 
+# A rule adds risk points; it never removes them.
+Points = Annotated[int, Field(ge=0)]
+
+
 class Tier(_PolicyModel):
     min_inclusive: int
     max_exclusive: int | None = None
     max_inclusive: int | None = None
-    points: int
+    points: Points
 
     def contains(self, value: int) -> bool:
         if value < self.min_inclusive:
@@ -117,25 +121,25 @@ class LiquorShareRule(_PolicyModel):
 
 class SolidFuelRule(_PolicyModel):
     id: Literal["SOLID_FUEL_COOKING"]
-    points: int
+    points: Points
 
 
 class HoodMaintenanceRule(_PolicyModel):
     id: Literal["HOOD_MAINTENANCE"]
     required_interval_months: dict[str, int]
-    points: int
+    points: Points
 
 
 class NewVentureRule(_PolicyModel):
     id: Literal["NEW_VENTURE"]
     less_than: int
-    points: int
+    points: Points
 
 
 class PropertyProtectionRule(_PolicyModel):
     id: Literal["PROPERTY_PROTECTION"]
     protection_class_at_least: int
-    points: int
+    points: Points
 
 
 class PriorLossesRule(_PolicyModel):
@@ -165,6 +169,10 @@ RULE_TYPES = (
 KNOCKOUT_TYPES = (EligibilityKnockout, AlcoholKnockout, SuppressionKnockout)
 
 
+class ReferralTrigger(_PolicyModel):
+    id: str
+
+
 class DecisionBand(_PolicyModel):
     decision: Literal["approve", "refer", "deny"]
     min_inclusive: int
@@ -178,11 +186,13 @@ class Policy(_PolicyModel):
     required_inputs: RequiredInputs
     loss_lookback_years: int = Field(gt=0)
     knockouts: list[Knockout]
+    referral_triggers: list[ReferralTrigger]
     finding_categories: FindingCategories
     rules: list[Rule]
     score_cap: int = Field(gt=0)
     decision_bands: list[DecisionBand]
     uncertainty_reasons: dict[str, dict[str, str]]
+    information_requests: dict[str, str]
 
     def rule[R: BaseModel](self, kind: type[R]) -> R:
         """The policy's rule of type `kind`; the validator guarantees there is exactly one."""
@@ -236,6 +246,17 @@ class Policy(_PolicyModel):
             self.uncertainty_reasons["PRIOR_LOSSES"],
             {"unclassified_claim"},
         )
+        trigger_ids = {trigger.id for trigger in self.referral_triggers}
+        if {stage.raises for stage in stages} - trigger_ids:
+            raise ValueError("a finding stage raises a trigger missing from referral_triggers")
+        # A referral asks for information for every reason it cites.
+        uncertainty_codes = {
+            code for codes in self.uncertainty_reasons.values() for code in codes.values()
+        }
+        needs_request = {rule.id for rule in self.rules} | trigger_ids | uncertainty_codes
+        missing = needs_request - set(self.information_requests)
+        if missing:
+            raise ValueError(f"information_requests has no entry for {sorted(missing)}")
         return self
 
 

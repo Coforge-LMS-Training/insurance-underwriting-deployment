@@ -179,6 +179,16 @@ class EnrichmentData(_Contract):
     discarded_findings: list[DiscardedFinding]
     referral_triggers: list[str]
 
+    @property
+    def records_complete(self) -> bool:
+        """Both records found and the lookback measured: what scoring and recommending need."""
+        return (
+            not self.missing_sources
+            and self.property_record is not None
+            and self.claims_history is not None
+            and self.claims_in_lookback is not None
+        )
+
 
 class ClaimClassification(_Contract):
     """The scoring LLM's answer for one claim: was it a cooking fire? None means it can't tell."""
@@ -246,3 +256,37 @@ class RiskAssessment(_Contract):
         if not 0 <= self.score_min <= self.score_max:
             raise ValueError("scores must satisfy 0 <= score_min <= score_max")
         return self
+
+
+class MemoPoint(_Contract):
+    text: Text
+    codes: list[str]
+
+
+class Memo(_Contract):
+    """The recommendation LLM's structured output: the underwriter memo (policy memo_contract).
+
+    The summary must not name a decision: code writes the decision into the headline.
+    """
+
+    summary: Text
+    points: list[MemoPoint]
+
+
+class InformationRequest(_Contract):
+    code: str
+    request: str
+    # The property record_id or claim_id an uncertainty request is about.
+    source_id: str | None = None
+
+
+class ProposedRecommendation(_Contract):
+    """The decision, reasons and requests, all chosen by code; the memo explains them."""
+
+    decision: Literal["approve", "refer", "deny"]
+    # "Refer: <memo summary>", written by code so it can't contradict the decision.
+    headline: Text
+    reason_codes: list[str]
+    uncertainty_reasons: list[UnknownInput]
+    information_requests: list[InformationRequest]
+    memo: Memo
