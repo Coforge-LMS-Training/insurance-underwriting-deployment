@@ -17,7 +17,8 @@ from underwriting.schemas import (
     ValidatedApplication,
 )
 
-PROMPT_PATH = Path(__file__).resolve().parents[1] / "prompts" / "recommendation_v1.md"
+PROMPT_VERSION = "recommendation_v1"
+PROMPT_PATH = Path(__file__).resolve().parents[1] / "prompts" / f"{PROMPT_VERSION}.md"
 # Word forms that name a decision ("Refer", "referred", "referral", ...). The memo summary
 # may use none of them: code writes the decision into the headline.
 DECISION_WORDS = {

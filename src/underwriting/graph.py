@@ -20,9 +20,9 @@ from langgraph.types import Command, RetryPolicy
 from pydantic import BaseModel
 
 from underwriting import schemas
-from underwriting.agents.enrichment import enrichment_agent
-from underwriting.agents.intake import intake_agent
-from underwriting.models import ModelAdapter, ModelUsage
+from underwriting.agents import enrichment, intake
+from underwriting.models import ModelAdapter
+from underwriting.observability import Tracer
 from underwriting.policy import Policy
 from underwriting.providers import RecordsProvider
 from underwriting.resilience import build_retry_policy, is_retryable
@@ -70,21 +70,26 @@ class Dependencies:
     policy: Policy
     model: ModelAdapter
     records: RecordsProvider
-
-
-def _ignore_usage(_: ModelUsage) -> None:
-    # Usage gets recorded per attempt once tracing is added (the next Phase 3 step).
-    pass
+    tracer: Tracer
 
 
 async def intake_node(state: CaseState, runtime: Runtime[Dependencies]) -> CaseUpdate:
     deps = runtime.context
-    result = await intake_agent(
-        state["raw_application"],
-        policy=deps.policy,
-        model=deps.model,
-        record_usage=_ignore_usage,
-    )
+    raw_application = state["raw_application"]
+    async with deps.tracer.attempt(
+        "intake",
+        state,
+        runtime.execution_info,
+        input=raw_application,
+        prompt_version=intake.PROMPT_VERSION,
+    ) as attempt:
+        result = await intake.intake_agent(
+            raw_application,
+            policy=deps.policy,
+            model=deps.model,
+            record_usage=attempt.record_usage,
+        )
+        attempt.output = result
     return {
         "validated_application": result.validated_application,
         "validation_issues": result.validation_issues,
@@ -96,14 +101,22 @@ async def enrichment_node(state: CaseState, runtime: Runtime[Dependencies]) -> C
     if validated is None:
         raise ValueError("enrichment needs a validated application; routing should prevent this")
     deps = runtime.context
-    enrichment = await enrichment_agent(
-        validated.application,
-        policy=deps.policy,
-        records=deps.records,
-        model=deps.model,
-        record_usage=_ignore_usage,
-    )
-    return {"enrichment_data": enrichment}
+    async with deps.tracer.attempt(
+        "enrichment",
+        state,
+        runtime.execution_info,
+        input=validated.application,
+        prompt_version=enrichment.PROMPT_VERSION,
+    ) as attempt:
+        data = await enrichment.enrichment_agent(
+            validated.application,
+            policy=deps.policy,
+            records=deps.records,
+            model=deps.model,
+            record_usage=attempt.record_usage,
+        )
+        attempt.output = data
+    return {"enrichment_data": data}
 
 
 async def escalate(state: CaseState) -> CaseUpdate:

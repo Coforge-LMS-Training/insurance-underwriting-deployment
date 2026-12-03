@@ -365,11 +365,33 @@ async def test_build_model_adapter_no_fallback_primary_overloaded_calls_only_pri
 async def test_build_model_adapter_called_inside_a_runnable_reaches_caller_callbacks(
     settings, fake_foundry
 ):
-    # Inside the graph, LangGraph sets the run config (with the Langfuse handler) as the
-    # context; the adapter passes no config, so this proves tracing still sees the call.
+    # The adapter passes no config, so callbacks in the caller's run config (for example
+    # one given to graph.ainvoke) still see the call.
     node = _as_node(build_model_adapter(settings, http_client=fake_foundry.client()))
     handler = _RecordModelStarts()
 
     await node.ainvoke(None, config={"callbacks": [handler]})
 
     assert handler.started == 1
+
+
+async def test_build_model_adapter_callbacks_see_the_model_call(settings, fake_foundry):
+    # Langfuse's handler is attached here, so only the model call is traced: it nests
+    # under the agent's observation instead of under every LangChain step around it.
+    handler = _RecordModelStarts()
+    adapter = build_model_adapter(settings, http_client=fake_foundry.client(), callbacks=[handler])
+
+    await _generate(adapter)
+
+    assert handler.started == 1
+
+
+async def test_build_model_adapter_callbacks_see_the_fallback_call(settings, fake_foundry):
+    settings = settings.model_copy(update={"fallback_model": "claude-sonnet-5"})
+    fake_foundry.failing = {"claude-opus-5": 529}
+    handler = _RecordModelStarts()
+    adapter = build_model_adapter(settings, http_client=fake_foundry.client(), callbacks=[handler])
+
+    await _generate(adapter)
+
+    assert handler.started == 2

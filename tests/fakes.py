@@ -1,5 +1,6 @@
 """Offline fakes: a fake Foundry endpoint behind the real SDK, and a scripted model adapter."""
 
+import asyncio
 import json
 from collections.abc import Awaitable
 from dataclasses import dataclass, field
@@ -62,21 +63,35 @@ class FakeFoundry:
         return httpx2.AsyncClient(transport=httpx2.MockTransport(self.handle))
 
 
+@dataclass(frozen=True)
+class BilledFailure:
+    """A scripted call that was billed and then failed, like an invalid structured output."""
+
+    error: Exception
+
+
 @dataclass
 class ScriptedAdapter:
-    """A `ModelAdapter` that returns or raises the scripted outcomes in order."""
+    """A `ModelAdapter` that returns or raises the scripted outcomes in order.
+
+    Each call waits `delay_s` first, so a node timeout can cancel it.
+    """
 
     model: str
-    outcomes: list[BaseModel | Exception]
+    outcomes: list[BaseModel | Exception | BilledFailure]
     prompts: list[Prompt] = field(default_factory=list)
+    delay_s: float = 0
 
     async def generate[T: BaseModel](
         self, schema: type[T], prompt: Prompt, *, record_usage: UsageSink
     ) -> T:
         self.prompts.append(prompt)
+        await asyncio.sleep(self.delay_s)
         outcome = self.outcomes.pop(0)
         if isinstance(outcome, Exception):
             raise outcome
         record_usage(ModelUsage(model=self.model, input_tokens=10, output_tokens=2))
+        if isinstance(outcome, BilledFailure):
+            raise outcome.error
         assert isinstance(outcome, schema)
         return outcome

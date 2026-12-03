@@ -17,6 +17,8 @@ from underwriting.schemas import (
     ValidationIssue,
 )
 
+PROMPT_VERSION = "intake_v1"
+
 
 async def intake_agent(
     raw_application: Mapping[str, Any],
@@ -36,7 +38,7 @@ async def intake_agent(
     except ValidationError as error:
         return IntakeResult(validated_application=None, validation_issues=_issues(error))
 
-    prompt = Prompt(system=system_prompt("intake_v1", stage), user=_user_prompt(application))
+    prompt = Prompt(system=system_prompt(PROMPT_VERSION, stage), user=_user_prompt(application))
     reasoning = await model.generate(IntakeReasoning, prompt, record_usage=record_usage)
 
     findings, discarded = verify_findings(

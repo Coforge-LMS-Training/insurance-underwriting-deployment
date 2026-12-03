@@ -378,9 +378,11 @@ One JSONL record per agent attempt, plus a run-level summary. Monotonic clocks f
 | `case_id`, `run_id`, `thread_id`, `trace_id`, `stage`, `attempt` | Correlation; `attempt` from `runtime.execution_info.node_attempt` |
 | `started_at`, `ended_at`, `duration_ms`, `status` | Timing and outcome: `success`, `error` or `cancelled` |
 | `input`, `output` | Business data in and out; null output on failure |
-| `model`, `prompt_version`, `input_tokens`, `output_tokens` | Provider usage and the prompt used |
+| `prompt_version`, `usage` | The prompt used, and one `ModelUsage` (model, input and output tokens, cache counts) per model call. An empty list means no call reported usage: the stage made none, or its call was cancelled (cost unknown, not zero) |
 | `error_type`, `error_message`, `retryable` | Failure diagnosis |
-| `cost_usd`, `cost_status` | Calculated cost; `measured`, `estimated` or `unknown` |
+| (cost) | Not stored per record: `cost_report.py` prices each `usage` entry by its model, so prices live in one place, and labels each cost `measured`, `estimated` or `unknown` |
+
+**Langfuse.** One trace per run: `Tracer.trace_run` opens a root observation named after the case, each agent attempt is an `agent` observation with its business input and output, and Langfuse's LangChain handler, attached to the chat model in the model factory, adds the model call as a `generation` with its tokens underneath. Attaching the handler to the model, not to the graph's run config, keeps LangGraph's and LangChain's internal steps out of the trace; `should_export_span=is_langfuse_span` drops the Anthropic SDK's duplicate OpenTelemetry span.
 
 Write each record in a `finally` block: a node timeout cancels the coroutine with `asyncio.CancelledError`, which `except Exception` does not catch. Reaching the `finally` block isn't enough; the status must be classified explicitly. Catch `asyncio.CancelledError` separately, set `status="cancelled"`, and re-raise it. LangGraph then raises `NodeTimeoutError`, which the error handler records as the failure type. Unreported usage is unknown, not zero.
 
