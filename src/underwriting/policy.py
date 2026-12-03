@@ -218,11 +218,11 @@ class Policy(_PolicyModel):
             self.rule(HoodMaintenanceRule).required_interval_months,
             {"solid_fuel_cooking", "high_volume_cooking", "default"},
         )
-        _require_keys(
-            "PRIOR_LOSSES.points_each",
-            self.rule(PriorLossesRule).points_each,
-            {"cooking_fire", "other_claim"},
-        )
+        loss_points = self.rule(PriorLossesRule).points_each
+        _require_keys("PRIOR_LOSSES.points_each", loss_points, {"cooking_fire", "other_claim"})
+        # An unclassified claim scores other_claim at minimum and cooking_fire at maximum.
+        if not 0 <= loss_points["other_claim"] <= loss_points["cooking_fire"]:
+            raise ValueError("PRIOR_LOSSES needs 0 <= other_claim <= cooking_fire points")
         _require_keys(
             "uncertainty_reasons", self.uncertainty_reasons, {"PROPERTY_PROTECTION", "PRIOR_LOSSES"}
         )
@@ -251,9 +251,12 @@ def _require_each_once(section: str, items: list, types: tuple[type, ...]) -> No
 
 
 def _check_bands(bands: list[DecisionBand], score_cap: int) -> None:
-    """The bands must cover every score from 0 to score_cap, without gaps or overlaps."""
+    """Approve, refer and deny, once each and in that order, covering 0 to score_cap."""
+    ordered = sorted(bands, key=lambda band: band.min_inclusive)
+    if [band.decision for band in ordered] != ["approve", "refer", "deny"]:
+        raise ValueError("decision_bands must be approve, refer, deny in order of score")
     expected_start = 0
-    for band in sorted(bands, key=lambda band: band.min_inclusive):
+    for band in ordered:
         if band.min_inclusive != expected_start or band.max_inclusive < band.min_inclusive:
             raise ValueError("decision_bands must cover 0 to score_cap without gaps")
         expected_start = band.max_inclusive + 1

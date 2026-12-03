@@ -113,6 +113,12 @@ ELECTRICAL_FIRE = _claim(
 UNCODED_FRYER_FIRE = _claim("CLM-11", None, "Fryer oil ignited during service.")
 UNDESCRIBED_FIRE = _claim("CLM-12", "FIRE-OTHER", None)
 EXPLANATION = "Solid-fuel cooking with infrequent hood cleaning and a related duct fire."
+# The model claims a cooking fire, but its quote isn't in the description, so code
+# discards the classification and must not keep this explanation.
+CONTRADICTED_REASONING = ScoringReasoning(
+    classifications=[_classified("CLM-002-01", True, "fire in the pizza oven")],
+    explanation="The loss was a confirmed cooking fire.",
+)
 EXPECTED_APP_002_POINTS = {
     "LIQUOR_SHARE": (5, 5),
     "SOLID_FUEL_COOKING": (10, 10),
@@ -427,6 +433,12 @@ async def test_property_protection_unknown_records_uncertainty_reason(
         (DUCT_FIRE, _classified("CLM-002-01", None, None), (10, 20)),
         (DUCT_FIRE, None, (10, 20)),
         (UNDESCRIBED_FIRE, None, (10, 20)),
+        (_claim("CLM-P1", " FIRE-COOKING ", "Grease fire."), None, (20, 20)),
+        (
+            _claim("CLM-P2", "FIRE-OTHER ", "Fryer oil ignited."),
+            _classified("CLM-P2", True, "Fryer oil ignited"),
+            (20, 20),
+        ),
     ],
     ids=[
         "fire_cooking_cause_code",
@@ -437,6 +449,8 @@ async def test_property_protection_unknown_records_uncertainty_reason(
         "fire_other_model_cannot_tell",
         "fire_other_model_silent",
         "fire_other_without_description",
+        "padded_fire_cooking_code",
+        "padded_fire_other_code_classified",
     ],
 )
 async def test_prior_losses_points_for_one_claim(claim, classification, expected):
@@ -557,6 +571,14 @@ async def test_risk_scoring_range_within_refer_band_does_not_require_referral():
     assert assessment.requires_referral is False
 
 
+async def test_risk_scoring_enrichment_without_claims_history_raises_value_error():
+    # A contradictory handoff: no missing source listed, yet no claims history record.
+    enrichment = _enrichment(DUCT_FIRE).model_copy(update={"claims_history": None})
+
+    with pytest.raises(ValueError):
+        await _assess(enrichment=enrichment)
+
+
 async def test_risk_scoring_enrichment_with_missing_source_raises_value_error():
     enrichment = _enrichment(DUCT_FIRE).model_copy(
         update={"property_record": None, "missing_sources": ["property_records"]}
@@ -583,6 +605,40 @@ async def test_risk_scoring_keeps_model_explanation():
     assert assessment.explanation == EXPLANATION
 
 
+async def test_risk_scoring_verified_classifications_keep_model_as_explanation_source():
+    assessment = await _assess()
+
+    assert assessment.explanation_source == "model"
+
+
+async def test_risk_scoring_discarded_classification_replaces_model_explanation():
+    assessment = await _assess(model=_model(CONTRADICTED_REASONING))
+
+    assert assessment.explanation_source == "code"
+
+
+async def test_risk_scoring_discarded_empty_classification_keeps_model_explanation():
+    # The live model sometimes adds an empty entry; it asserts nothing, so it can't
+    # contradict the explanation.
+    model = _model(_reasoning(DUCT_FIRE_IS_COOKING, _classified("", None, None)))
+
+    assessment = await _assess(model=model)
+
+    assert assessment.explanation_source == "model"
+
+
+async def test_risk_scoring_code_explanation_drops_the_unverified_claim():
+    assessment = await _assess(model=_model(CONTRADICTED_REASONING))
+
+    assert "confirmed cooking fire" not in assessment.explanation
+
+
+async def test_risk_scoring_code_explanation_names_the_unresolved_claim():
+    assessment = await _assess(model=_model(CONTRADICTED_REASONING))
+
+    assert "CLM-002-01" in assessment.explanation
+
+
 async def test_risk_scoring_prompt_lists_only_claims_needing_classification():
     model = _model(_reasoning(DUCT_FIRE_IS_COOKING))
 
@@ -590,6 +646,26 @@ async def test_risk_scoring_prompt_lists_only_claims_needing_classification():
 
     assert json.loads(model.prompts[0].user)["claims_to_classify"] == [
         {"claim_id": "CLM-002-01", "cause_code": "FIRE-OTHER", "description": DUCT_FIRE.description}
+    ]
+
+
+async def test_risk_scoring_prompt_lists_undescribed_generic_claim_as_unresolved():
+    model = _model(_reasoning(DUCT_FIRE_IS_COOKING))
+
+    await _assess(enrichment=_enrichment(DUCT_FIRE, GREASE_FIRE, UNDESCRIBED_FIRE), model=model)
+
+    assert json.loads(model.prompts[0].user)["unresolved_claims"] == [
+        {"claim_id": "CLM-12", "cause_code": "FIRE-OTHER"}
+    ]
+
+
+async def test_risk_scoring_prompt_scored_claims_hold_only_claims_decided_by_cause_code():
+    model = _model(_reasoning(DUCT_FIRE_IS_COOKING))
+
+    await _assess(enrichment=_enrichment(DUCT_FIRE, GREASE_FIRE, UNDESCRIBED_FIRE), model=model)
+
+    assert [c["claim_id"] for c in json.loads(model.prompts[0].user)["scored_claims"]] == [
+        "CLM-003-01"
     ]
 
 

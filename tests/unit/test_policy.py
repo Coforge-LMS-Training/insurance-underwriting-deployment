@@ -67,6 +67,30 @@ def _policy_file(tmp_path: Path, keys: tuple, value: object) -> Path:
         ),
         (("rules", RULE_INDEX["PRIOR_LOSSES"], "points_each"), {"cooking_fire": 20}),
         (
+            ("rules", RULE_INDEX["PRIOR_LOSSES"], "points_each"),
+            {"cooking_fire": 10, "other_claim": 20},
+        ),
+        (
+            ("rules", RULE_INDEX["PRIOR_LOSSES"], "points_each"),
+            {"cooking_fire": 20, "other_claim": -10},
+        ),
+        (
+            ("decision_bands",),
+            [
+                {"decision": "approve", "min_inclusive": 0, "max_inclusive": 30},
+                {"decision": "approve", "min_inclusive": 31, "max_inclusive": 60},
+                {"decision": "deny", "min_inclusive": 61, "max_inclusive": 100},
+            ],
+        ),
+        (
+            ("decision_bands",),
+            [
+                {"decision": "deny", "min_inclusive": 0, "max_inclusive": 30},
+                {"decision": "refer", "min_inclusive": 31, "max_inclusive": 60},
+                {"decision": "approve", "min_inclusive": 61, "max_inclusive": 100},
+            ],
+        ),
+        (
             ("uncertainty_reasons", "PROPERTY_PROTECTION"),
             {"sprinklered": "UNC_SPRINKLER_STATUS"},
         ),
@@ -101,6 +125,10 @@ def _policy_file(tmp_path: Path, keys: tuple, value: object) -> Path:
         "knockout_without_code",
         "hood_interval_key_misspelled",
         "loss_points_key_missing",
+        "other_claim_weighs_more_than_cooking_fire",
+        "negative_loss_points",
+        "middle_band_labelled_approve",
+        "bands_in_reverse_order",
         "uncertainty_reason_missing",
         "allowed_field_not_on_application_form",
         "allowed_field_not_a_yes_no_answer",

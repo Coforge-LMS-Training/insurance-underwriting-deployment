@@ -50,17 +50,22 @@ async def risk_scoring_agent(
     the pipeline can retry or escalate them.
     """
     property_record, claims = enrichment.property_record, enrichment.claims_in_lookback
-    if enrichment.missing_sources or property_record is None or claims is None:
+    if (
+        enrichment.missing_sources
+        or property_record is None
+        or enrichment.claims_history is None
+        or claims is None
+    ):
         # A routing bug, not a business outcome: missing records escalate after enrichment.
         raise ValueError("risk scoring needs both records; this case should have escalated")
 
     prior_losses = policy.rule(PriorLossesRule)
-    to_classify = [
+    generic = [
         claim
         for claim in claims
         if claim.cause_code in prior_losses.cause_codes_requiring_classification
-        and claim.description
     ]
+    to_classify = [claim for claim in generic if claim.description]
     knockouts = [ko.id for ko in policy.knockouts if _knocked_out(ko, application, policy)]
     # The rules that don't depend on the model, so it can explain what drives the score.
     known = [
@@ -70,7 +75,7 @@ async def risk_scoring_agent(
     ]
     prompt = Prompt(
         system=PROMPT_PATH.read_text(encoding="utf-8"),
-        user=_user_prompt(application, knockouts, known, prior_losses, claims, to_classify),
+        user=_user_prompt(application, knockouts, known, prior_losses, claims, generic),
     )
     reasoning = await model.generate(ScoringReasoning, prompt, record_usage=record_usage)
 
@@ -84,6 +89,11 @@ async def risk_scoring_agent(
 
     score_min = min(policy.score_cap, sum(r.points_min for r in results))
     score_max = min(policy.score_cap, sum(r.points_max for r in results))
+    # The model explained the score before code checked its classifications. If code
+    # discarded one that asserted a cause, the explanation may repeat what was rejected.
+    explanation, source = reasoning.explanation, "model"
+    if any(d.classification.cooking_fire is not None for d in discarded):
+        explanation, source = _code_explanation(results, unknowns), "code"
     return RiskAssessment(
         knockouts=knockouts,
         rule_results=results,
@@ -93,8 +103,23 @@ async def risk_scoring_agent(
         score_min=score_min,
         score_max=score_max,
         requires_referral=policy.band(score_min) != policy.band(score_max),
-        explanation=reasoning.explanation,
+        explanation=explanation,
+        explanation_source=source,
     )
+
+
+def _code_explanation(results: list[RuleResult], unknowns: list[UnknownInput]) -> str:
+    """A plain account of the verified result, used when the model's can't be trusted."""
+    scored = sorted((r for r in results if r.points_max), key=lambda r: -r.points_max)
+    parts = [
+        f"{r.rule_id} {r.points_min}" + (f"-{r.points_max}" if r.points_max != r.points_min else "")
+        for r in scored
+    ]
+    text = f"Points come from {', '.join(parts)}." if parts else "No rule adds points."
+    if unknowns:
+        unresolved = ", ".join(f"{u.source_id} ({u.reason_code})" for u in unknowns)
+        text += f" Unresolved: {unresolved}."
+    return text + " Written by code: a model classification failed verification."
 
 
 def _knocked_out(knockout: Knockout, application: Application, policy: Policy) -> bool:
@@ -232,10 +257,10 @@ def _user_prompt(
     known: list[RuleResult],
     prior_losses: PriorLossesRule,
     claims: list[Claim],
-    to_classify: list[Claim],
+    generic: list[Claim],
 ) -> str:
     # One JSON object: JSON escaping keeps each claim's text inside its own string.
-    classify_ids = {claim.claim_id for claim in to_classify}
+    generic_ids = {claim.claim_id for claim in generic}
     data = {
         "application_fields": application.model_dump(mode="json", exclude={"business_description"}),
         "knockouts": knockouts,
@@ -244,7 +269,13 @@ def _user_prompt(
         "scored_claims": [
             {"claim_id": claim.claim_id, "cause_code": claim.cause_code}
             for claim in claims
-            if claim.claim_id not in classify_ids
+            if claim.claim_id not in generic_ids
+        ],
+        # Generic claims with no description: nothing to classify, so they stay unresolved.
+        "unresolved_claims": [
+            {"claim_id": claim.claim_id, "cause_code": claim.cause_code}
+            for claim in generic
+            if not claim.description
         ],
         "claims_to_classify": [
             {
@@ -252,7 +283,8 @@ def _user_prompt(
                 "cause_code": claim.cause_code,
                 "description": claim.description,
             }
-            for claim in to_classify
+            for claim in generic
+            if claim.description
         ],
     }
     return json.dumps(data, indent=2, ensure_ascii=False)

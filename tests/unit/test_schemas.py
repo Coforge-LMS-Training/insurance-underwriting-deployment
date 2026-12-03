@@ -3,7 +3,15 @@
 import pytest
 from pydantic import ValidationError
 
-from underwriting.schemas import Claim, ClaimsHistory, Finding, IntakeReasoning, PropertyRecord
+from underwriting.schemas import (
+    Claim,
+    ClaimsHistory,
+    Finding,
+    IntakeReasoning,
+    PropertyRecord,
+    RiskAssessment,
+    RuleResult,
+)
 
 CLAIM = {
     "claim_id": "CLM-1",
@@ -87,3 +95,36 @@ def test_claim_blank_description_is_none(description):
 def test_intake_reasoning_blank_business_summary_is_rejected(summary):
     with pytest.raises(ValidationError):
         IntakeReasoning.model_validate({"business_summary": summary, "findings": []})
+
+
+@pytest.mark.parametrize(
+    "cause_code, expected",
+    [(" FIRE-COOKING ", "FIRE-COOKING"), ("FIRE-OTHER\n", "FIRE-OTHER")],
+    ids=["padded_both_sides", "trailing_newline"],
+)
+def test_claim_cause_code_surrounding_whitespace_is_stripped(cause_code, expected):
+    assert Claim.model_validate({**CLAIM, "cause_code": cause_code}).cause_code == expected
+
+
+@pytest.mark.parametrize(
+    "points_min, points_max", [(10, 5), (-5, 0)], ids=["min_above_max", "negative_min"]
+)
+def test_rule_result_impossible_range_is_rejected(points_min, points_max):
+    with pytest.raises(ValidationError):
+        RuleResult(rule_id="R", points_min=points_min, points_max=points_max)
+
+
+def test_risk_assessment_score_min_above_score_max_is_rejected():
+    with pytest.raises(ValidationError):
+        RiskAssessment(
+            knockouts=[],
+            rule_results=[],
+            classifications=[],
+            discarded_classifications=[],
+            unknowns=[],
+            score_min=55,
+            score_max=45,
+            requires_referral=False,
+            explanation="x",
+            explanation_source="model",
+        )

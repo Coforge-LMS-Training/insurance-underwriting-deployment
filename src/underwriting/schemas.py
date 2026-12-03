@@ -21,6 +21,11 @@ def _blank_to_none(value: Any) -> Any:
     return None if isinstance(value, str) and not value.strip() else value
 
 
+def _stripped_or_none(value: Any) -> Any:
+    """A code compared by exact match: " FIRE-COOKING " must still match FIRE-COOKING."""
+    return (value.strip() or None) if isinstance(value, str) else value
+
+
 # JSON has no date type, so dates arrive as YYYY-MM-DD strings and are converted here;
 # the strict date type then rejects anything else.
 DateOnly = Annotated[date, BeforeValidator(_date_only)]
@@ -138,7 +143,7 @@ class Claim(_Contract):
     date_of_loss: DateOnly
     coverage: str | None = None
     # No cause code (or a blank one): risk scoring classifies the claim from its description.
-    cause_code: Annotated[str | None, BeforeValidator(_blank_to_none)] = None
+    cause_code: Annotated[str | None, BeforeValidator(_stripped_or_none)] = None
     amount_paid: int | None = Field(default=None, ge=0)
     # A blank description has nothing to quote, so it is treated as missing.
     description: Annotated[str | None, BeforeValidator(_blank_to_none)] = None
@@ -202,6 +207,12 @@ class RuleResult(_Contract):
     points_min: int
     points_max: int
 
+    @model_validator(mode="after")
+    def _range_is_possible(self) -> Self:
+        if not 0 <= self.points_min <= self.points_max:
+            raise ValueError("points must satisfy 0 <= points_min <= points_max")
+        return self
+
 
 class UnknownInput(_Contract):
     """An input code couldn't establish, with the uncertainty reason a referral would cite."""
@@ -213,7 +224,11 @@ class UnknownInput(_Contract):
 
 
 class RiskAssessment(_Contract):
-    """Every knockout and rule, evaluated by code. The explanation is the LLM's and advisory."""
+    """Every knockout and rule, evaluated by code.
+
+    The explanation is advisory. It is the model's, unless code discarded one of the model's
+    classifications: the model wrote it before verification, so code writes it instead.
+    """
 
     knockouts: list[str]
     rule_results: list[RuleResult]
@@ -224,3 +239,10 @@ class RiskAssessment(_Contract):
     score_max: int
     requires_referral: bool
     explanation: str
+    explanation_source: Literal["model", "code"]
+
+    @model_validator(mode="after")
+    def _range_is_possible(self) -> Self:
+        if not 0 <= self.score_min <= self.score_max:
+            raise ValueError("scores must satisfy 0 <= score_min <= score_max")
+        return self
