@@ -15,6 +15,8 @@ from underwriting.schemas import (
     ClaimsHistory,
     EnrichmentReasoning,
     IntakeReasoning,
+    Memo,
+    MemoPoint,
     PropertyRecord,
     ScoringReasoning,
 )
@@ -67,8 +69,20 @@ SCORING_OK = ScoringReasoning(
     classifications=[COOKING_FIRE],
     explanation="Solid-fuel cooking, infrequent hood cleaning and a duct fire drive the score.",
 )
+DUCT_FIRE_POINT = MemoPoint(
+    text="CLM-002-01 started in the exhaust duct serving the wood-burning oven.",
+    codes=["PRIOR_LOSSES"],
+)
+MEMO_OK = Memo(
+    summary="Wood-fired trattoria whose prior duct fire and hood cleaning drive the score.",
+    points=[DUCT_FIRE_POINT],
+)
+# Breaks the memo contract: code, not the model, writes the decision into the headline.
+MEMO_NAMES_A_DECISION = Memo(
+    summary="Refer this trattoria for its prior duct fire.", points=[DUCT_FIRE_POINT]
+)
 # The model's answers for a run through every agent in the graph, in call order.
-FULL_RUN = (INTAKE_OK, ENRICHMENT_OK, SCORING_OK)
+FULL_RUN = (INTAKE_OK, ENRICHMENT_OK, SCORING_OK, MEMO_OK)
 BAD_OUTPUT = StructuredOutputError("bad output")
 
 

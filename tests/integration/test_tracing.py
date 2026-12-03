@@ -50,7 +50,12 @@ def _stage(attempts: list[AttemptRecord], stage: str) -> list[AttemptRecord]:
 async def test_tracing_records_one_attempt_per_agent_in_order():
     attempts = await _attempts()
 
-    assert [a.stage for a in attempts] == ["intake", "enrichment", "risk_scoring"]
+    assert [a.stage for a in attempts] == [
+        "intake",
+        "enrichment",
+        "risk_scoring",
+        "recommendation",
+    ]
 
 
 async def test_tracing_record_identifies_case_run_and_thread():
@@ -108,6 +113,32 @@ async def test_tracing_risk_scoring_record_holds_the_score():
     assert (attempts[2].output["score_min"], attempts[2].output["score_max"]) == (55, 55)
 
 
+async def test_tracing_recommendation_record_receives_what_risk_scoring_produced():
+    attempts = await _attempts()
+
+    assert attempts[3].input["risk_assessment"] == attempts[2].output
+
+
+async def test_tracing_recommendation_record_receives_what_enrichment_produced():
+    attempts = await _attempts()
+
+    assert attempts[3].input["enrichment_data"] == attempts[1].output
+
+
+async def test_tracing_recommendation_record_receives_what_intake_validated():
+    attempts = await _attempts()
+
+    assert (
+        attempts[3].input["validated_application"] == (attempts[0].output["validated_application"])
+    )
+
+
+async def test_tracing_recommendation_record_holds_the_decision():
+    attempts = await _attempts()
+
+    assert attempts[3].output["decision"] == "refer"
+
+
 async def test_tracing_record_holds_model_usage():
     intake = (await _attempts())[0]
 
@@ -121,6 +152,7 @@ async def test_tracing_record_names_each_agents_prompt():
         "intake": "intake_v1",
         "enrichment": "enrichment_v2",
         "risk_scoring": "risk_scoring_v1",
+        "recommendation": "recommendation_v1",
     }
 
 
@@ -297,7 +329,13 @@ def _metadata(spans: list[ReadableSpan], name: str) -> list[Any]:
 async def test_langfuse_each_attempt_is_an_agent_observation(langfuse):
     _, spans = await _traced(langfuse, model(BAD_OUTPUT, *FULL_RUN))
 
-    assert [s.name for s in _agents(spans)] == ["intake", "intake", "enrichment", "risk_scoring"]
+    assert [s.name for s in _agents(spans)] == [
+        "intake",
+        "intake",
+        "enrichment",
+        "risk_scoring",
+        "recommendation",
+    ]
 
 
 async def test_langfuse_agent_observations_belong_to_the_run(langfuse):
@@ -361,7 +399,7 @@ async def test_langfuse_retried_stage_observations_are_numbered_by_attempt(langf
     # A retried stage shows twice in the trace; the attempt number tells the rows apart.
     _, spans = await _traced(langfuse, model(BAD_OUTPUT, *FULL_RUN))
 
-    assert _metadata(_agents(spans), "attempt") == [1, 2, 1, 1]
+    assert _metadata(_agents(spans), "attempt") == [1, 2, 1, 1, 1]
 
 
 async def test_langfuse_agent_observation_names_its_prompt_version(langfuse):
@@ -371,6 +409,7 @@ async def test_langfuse_agent_observation_names_its_prompt_version(langfuse):
         "intake_v1",
         "enrichment_v2",
         "risk_scoring_v1",
+        "recommendation_v1",
     ]
 
 
@@ -383,7 +422,12 @@ async def test_trace_run_without_langfuse_still_records_attempts():
             state(), config(), context=dependencies(tracer=tracer)
         )
 
-    assert [a.stage for a in attempts] == ["intake", "enrichment", "risk_scoring"]
+    assert [a.stage for a in attempts] == [
+        "intake",
+        "enrichment",
+        "risk_scoring",
+        "recommendation",
+    ]
 
 
 def test_trace_run_without_langfuse_keeps_the_run_output():

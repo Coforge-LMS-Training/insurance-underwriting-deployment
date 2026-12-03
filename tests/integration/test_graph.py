@@ -11,6 +11,8 @@ from tests.integration.cases import (
     FAST_RETRY,
     FULL_RUN,
     INTAKE_OK,
+    MEMO_NAMES_A_DECISION,
+    MEMO_OK,
     NO_CLAIMS_HISTORY,
     RAW_APPLICATION,
     RECORDS,
@@ -45,7 +47,7 @@ async def test_graph_valid_application_calls_each_agent_once():
 
     await run(scripted)
 
-    assert len(scripted.prompts) == 3
+    assert len(scripted.prompts) == 4
 
 
 # Handoff: enrichment -> risk scoring
@@ -74,6 +76,63 @@ async def test_graph_transient_risk_scoring_failure_recovers():
     final = await run(model(INTAKE_OK, ENRICHMENT_OK, BAD_OUTPUT, SCORING_OK))
 
     assert final["risk_assessment"].score_min == 55
+
+
+# Handoff: risk scoring -> recommendation
+
+
+async def test_graph_scored_case_reaches_recommendation():
+    # APP-002 scores 55, inside the refer band (31 to 60).
+    final = await run()
+
+    assert final["proposed_recommendation"].decision == "refer"
+
+
+async def test_graph_recommendation_cites_the_rules_risk_scoring_fired():
+    # Highest points first; rules with equal points keep their policy order.
+    final = await run()
+
+    assert final["proposed_recommendation"].reason_codes == [
+        "PRIOR_LOSSES",
+        "HOOD_MAINTENANCE",
+        "SOLID_FUEL_COOKING",
+        "LIQUOR_SHARE",
+        "PROPERTY_PROTECTION",
+    ]
+
+
+async def test_graph_enrichment_referral_trigger_reaches_recommendation():
+    # The applicant declares no claims, but the loss history holds CLM-002-01.
+    final = await run(raw_application={**RAW_APPLICATION, "prior_claims_last_3_years": 0})
+
+    assert "RT_RECORDS_DISCREPANCY" in final["proposed_recommendation"].reason_codes
+
+
+@pytest.mark.parametrize(
+    "memo_failure",
+    [BAD_OUTPUT, MEMO_NAMES_A_DECISION],
+    ids=["invalid_output", "memo_names_a_decision"],
+)
+async def test_graph_transient_recommendation_failure_recovers(memo_failure):
+    final = await run(model(INTAKE_OK, ENRICHMENT_OK, SCORING_OK, memo_failure, MEMO_OK))
+
+    assert final["proposed_recommendation"].headline == f"Refer: {MEMO_OK.summary}"
+
+
+@pytest.mark.parametrize(
+    "raw_application, records, scripted",
+    [
+        ({**RAW_APPLICATION, "locations": None}, RECORDS, model()),
+        (RAW_APPLICATION, NO_CLAIMS_HISTORY, model(INTAKE_OK)),
+        (RAW_APPLICATION, RECORDS, model(INTAKE_OK, ENRICHMENT_OK, *[BAD_OUTPUT] * 3)),
+    ],
+    ids=["incomplete_application", "missing_records", "risk_scoring_failure"],
+)
+async def test_graph_escalated_case_gets_no_recommendation(raw_application, records, scripted):
+    # Escalated cases go to human review and never receive a decision.
+    final = await run(scripted, raw_application=raw_application, records=records)
+
+    assert final.get("proposed_recommendation") is None
 
 
 # Business routing
@@ -131,8 +190,9 @@ async def test_graph_transient_intake_failure_recovers(error):
         ((BAD_OUTPUT, BAD_OUTPUT, BAD_OUTPUT), "intake"),
         ((INTAKE_OK, BAD_OUTPUT, BAD_OUTPUT, BAD_OUTPUT), "enrichment"),
         ((INTAKE_OK, ENRICHMENT_OK, BAD_OUTPUT, BAD_OUTPUT, BAD_OUTPUT), "risk_scoring"),
+        ((INTAKE_OK, ENRICHMENT_OK, SCORING_OK, *[BAD_OUTPUT] * 3), "recommendation"),
     ],
-    ids=["intake", "enrichment", "risk_scoring"],
+    ids=["intake", "enrichment", "risk_scoring", "recommendation"],
 )
 async def test_graph_persistent_failure_records_the_failed_stage(outcomes, stage):
     final = await run(model(*outcomes))
@@ -186,7 +246,7 @@ async def test_graph_rejected_request_is_not_retried():
 # Checkpoints
 
 
-@pytest.mark.parametrize("field", ["enrichment_data", "risk_assessment"])
+@pytest.mark.parametrize("field", ["enrichment_data", "risk_assessment", "proposed_recommendation"])
 async def test_graph_checkpoint_reads_back_typed_agent_output(tmp_path, field):
     async with open_checkpointer(tmp_path / "checkpoints.sqlite") as checkpointer:
         graph = build_graph(retry_policy=FAST_RETRY, node_timeout_s=5, checkpointer=checkpointer)
