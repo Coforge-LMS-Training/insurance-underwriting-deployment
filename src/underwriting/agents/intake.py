@@ -6,11 +6,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from underwriting.findings import (
-    require_preconditions_implemented,
-    system_prompt,
-    verify_findings,
-)
+from underwriting.findings import system_prompt, verify_findings
 from underwriting.models import ModelAdapter, Prompt, UsageSink
 from underwriting.policy import Policy
 from underwriting.schemas import (
@@ -35,7 +31,6 @@ async def intake_agent(
     not called. Model errors propagate, so the pipeline can retry or escalate them.
     """
     stage = policy.finding_categories.intake
-    require_preconditions_implemented(stage)
     try:
         application = Application.model_validate(raw_application)
     except ValidationError as error:
@@ -72,8 +67,8 @@ def _issues(error: ValidationError) -> list[ValidationIssue]:
 
 
 def _user_prompt(application: Application) -> str:
+    # One JSON object: JSON escaping keeps the applicant's text inside its own string, so
+    # text that imitates a delimiter can't change where the data starts or ends.
     fields = application.model_dump(mode="json", exclude={"business_description"})
-    return (
-        f"<application_fields>\n{json.dumps(fields, indent=2)}\n</application_fields>\n\n"
-        f"<business_description>\n{application.business_description}\n</business_description>"
-    )
+    data = {"application_fields": fields, "business_description": application.business_description}
+    return json.dumps(data, indent=2, ensure_ascii=False)

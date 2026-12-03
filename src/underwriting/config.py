@@ -7,7 +7,7 @@ import os
 from collections.abc import Mapping
 from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, model_validator
 
 from underwriting.resilience import ConfigurationError
 
@@ -15,9 +15,11 @@ Effort = Literal["low", "medium", "high", "xhigh", "max"]
 
 
 class Settings(BaseModel):
-    model_config = ConfigDict(frozen=True)
+    # Validation errors leave out the input values, so a configuration error never shows
+    # the key; SecretStr masks it in repr and logs. require_api_key() unwraps it for the SDK.
+    model_config = ConfigDict(frozen=True, hide_input_in_errors=True)
 
-    foundry_api_key: str | None = None
+    foundry_api_key: SecretStr | None = None
     foundry_resource: str | None = None
     foundry_base_url: str | None = None
     # On Microsoft Foundry the `model` parameter is the deployment name.
@@ -69,9 +71,15 @@ class Settings(BaseModel):
             return self.foundry_base_url
         return f"https://{self.foundry_resource}.services.ai.azure.com/anthropic/"
 
-    def require_foundry_credentials(self) -> None:
-        if not self.foundry_api_key:
+    def require_api_key(self) -> str:
+        """The API key in clear text, for the SDK client only."""
+        key = self.foundry_api_key.get_secret_value() if self.foundry_api_key else ""
+        if not key:
             raise ConfigurationError("ANTHROPIC_FOUNDRY_API_KEY is not set")
+        return key
+
+    def require_foundry_credentials(self) -> None:
+        self.require_api_key()
         if bool(self.foundry_resource) == bool(self.foundry_base_url):
             raise ConfigurationError(
                 "Set exactly one of ANTHROPIC_FOUNDRY_RESOURCE or ANTHROPIC_FOUNDRY_BASE_URL"

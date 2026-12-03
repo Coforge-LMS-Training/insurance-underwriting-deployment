@@ -1,4 +1,4 @@
-"""Closed finding categories, shared by intake and enrichment (DOMAIN.md Section 4).
+"""Closed finding categories, shared by intake and enrichment.
 
 The LLM reports findings; code here verifies each one with the policy's four checks
 (category, fields, quote, precondition). Agents can't import each other, so the shared
@@ -9,35 +9,10 @@ from collections.abc import Callable
 from pathlib import Path
 from string import Template
 
-from underwriting.policy import FindingCategory, FindingStage
-from underwriting.resilience import ConfigurationError
+from underwriting.policy import PRECONDITIONS, FindingCategory, FindingStage
 from underwriting.schemas import Application, DiscardedFinding, Finding
 
 PROMPTS_DIR = Path(__file__).resolve().parent / "prompts"
-
-# Code for each precondition in the policy, keyed by its exact text, so a policy edit the
-# code doesn't implement fails fast instead of being skipped.
-PRECONDITIONS: dict[str, Callable[[Application, Finding], bool]] = {
-    "application[field] != implied_value": (
-        lambda application, finding: (
-            getattr(application, str(finding.field)) != finding.implied_value
-        )
-    ),
-    "application.alcohol_sales_pct == 0": (
-        lambda application, _: application.alcohol_sales_pct == 0
-    ),
-    "application.fire_suppression_present == true": (
-        lambda application, _: application.fire_suppression_present
-    ),
-}
-
-
-def require_preconditions_implemented(stage: FindingStage) -> None:
-    for category in stage.categories:
-        if category.precondition and category.precondition not in PRECONDITIONS:
-            raise ConfigurationError(
-                f"Policy precondition {category.precondition!r} of {category.id} has no code"
-            )
 
 
 def system_prompt(name: str, stage: FindingStage) -> str:
@@ -83,6 +58,11 @@ def _discard_reason[F: Finding](
         return f"field {finding.field!r} is not one of {category.allowed_fields}"
     if "implied_value" in category.fields and finding.implied_value is None:
         return "implied_value is missing"
+    # A category that doesn't use field or implied_value can't carry them: verified
+    # evidence must not hold an assertion its category never checked.
+    for name in ("field", "implied_value"):
+        if name not in category.fields and getattr(finding, name) is not None:
+            return f"{name} must be null for {category.id}"
     text = source_text(finding)
     if text is None:
         return f"no {stage.source_text} found"

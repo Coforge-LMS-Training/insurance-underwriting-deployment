@@ -1,31 +1,46 @@
 """Typed contracts between the stages. Each model is read-only once created."""
 
+import re
 from datetime import date
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, SerializeAsAny
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, SerializeAsAny, model_validator
 
 # Free text with at least one non-whitespace character.
 Text = Annotated[str, Field(pattern=r"\S")]
 
 
+def _date_only(value: Any) -> Any:
+    """Accept a date, or a YYYY-MM-DD string; reject numbers, timestamps and other formats."""
+    if isinstance(value, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        return date.fromisoformat(value)
+    return value
+
+
+def _blank_to_none(value: Any) -> Any:
+    return None if isinstance(value, str) and not value.strip() else value
+
+
+# JSON has no date type, so dates arrive as YYYY-MM-DD strings and are converted here;
+# the strict date type then rejects anything else.
+DateOnly = Annotated[date, BeforeValidator(_date_only)]
+
+
 class _Contract(BaseModel):
-    model_config = ConfigDict(frozen=True)
+    # Strict: a wrong type (the string "yes", the number 0 as a date, true as a number) is
+    # rejected, not converted, so bad data reaches a human instead of being guessed.
+    model_config = ConfigDict(frozen=True, strict=True)
 
 
 class Application(_Contract):
     """The application form. Every field is required (policy `application_required_fields`).
 
-    Strict types: a string "true" or "1" is invalid, not converted, because a wrong answer
-    on the form must reach a human rather than be guessed. Values the program doesn't
-    accept (another business class, several locations) are valid here; they are knockouts.
+    Values the program doesn't accept (another business class, several locations) are valid
+    here; they are knockouts, decided later.
     """
 
-    model_config = ConfigDict(strict=True)
-
     case_id: Text
-    # JSON has no date type, so the ISO date string is converted.
-    submitted_on: date = Field(strict=False)
+    submitted_on: DateOnly
     business_id: Text
     business_name: Text
     business_class: Text
@@ -67,7 +82,7 @@ class Finding(_Contract):
 class IntakeReasoning(_Contract):
     """The intake LLM's structured output."""
 
-    business_summary: str
+    business_summary: Text
     findings: list[Finding]
 
 
@@ -108,7 +123,7 @@ class PropertyRecord(_Contract):
     """A property record. Only record_id is required: a missing field makes the rule that
     needs it unknown (policy `unknown_handling`), it doesn't escalate the case."""
 
-    record_id: str
+    record_id: Text
     year_built: int | None = None
     construction: str | None = None
     sprinklered: bool | None = None
@@ -116,32 +131,45 @@ class PropertyRecord(_Contract):
 
 
 class Claim(_Contract):
-    claim_id: str
-    date_of_loss: date
-    coverage: str
-    # A claim may have no cause code; risk scoring then classifies it from the description.
-    cause_code: str | None = None
-    amount_paid: int = Field(ge=0)
-    description: str
+    """A claim. claim_id and date_of_loss are indispensable: without them a claim can't be
+    cited or placed in the lookback. Any other field may be missing (None)."""
+
+    claim_id: Text
+    date_of_loss: DateOnly
+    coverage: str | None = None
+    # No cause code (or a blank one): risk scoring classifies the claim from its description.
+    cause_code: Annotated[str | None, BeforeValidator(_blank_to_none)] = None
+    amount_paid: int | None = Field(default=None, ge=0)
+    # A blank description has nothing to quote, so it is treated as missing.
+    description: Annotated[str | None, BeforeValidator(_blank_to_none)] = None
 
 
 class ClaimsHistory(_Contract):
-    record_id: str
+    record_id: Text
     claims: list[Claim]
+
+    @model_validator(mode="after")
+    def _claim_ids_are_unique(self) -> Self:
+        # A repeated claim_id would count one loss twice and make citations ambiguous.
+        claim_ids = [claim.claim_id for claim in self.claims]
+        if len(claim_ids) != len(set(claim_ids)):
+            raise ValueError("claim_id values must be unique within a claims history")
+        return self
 
 
 class EnrichmentData(_Contract):
     """The records found for the business and what enrichment concluded from them.
 
     A required source with no record is listed in `missing_sources`; the case is then
-    escalated (ESC_MISSING_RECORDS), and the lookback, findings and triggers stay empty.
+    escalated (ESC_MISSING_RECORDS). The claim checks didn't run, so `claims_in_lookback`
+    and `undeclared_claims` are None (not measured), and findings and triggers are empty.
     """
 
     property_record: PropertyRecord | None
     claims_history: ClaimsHistory | None
     missing_sources: list[str]
-    claims_in_lookback: list[Claim]
-    undeclared_claims: int
+    claims_in_lookback: list[Claim] | None
+    undeclared_claims: int | None
     findings: list[ClaimFinding]
     discarded_findings: list[DiscardedFinding]
     referral_triggers: list[str]

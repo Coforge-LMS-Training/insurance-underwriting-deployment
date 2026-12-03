@@ -3,15 +3,11 @@
 import json
 from datetime import date
 
-from underwriting.findings import (
-    require_preconditions_implemented,
-    system_prompt,
-    verify_findings,
-)
+from underwriting.findings import system_prompt, verify_findings
 from underwriting.models import ModelAdapter, Prompt, UsageSink
 from underwriting.policy import Policy
 from underwriting.providers import RecordsProvider
-from underwriting.schemas import Application, Claim, EnrichmentData, EnrichmentReasoning
+from underwriting.schemas import Application, EnrichmentData, EnrichmentReasoning
 
 
 async def enrichment_agent(
@@ -25,11 +21,11 @@ async def enrichment_agent(
     """Look up both required sources, count the claims, and verify the model's findings.
 
     A required source with no record is returned in `missing_sources` without calling the
-    model. The model reads only claims inside the lookback period, and isn't called when
-    there are none. Model errors propagate, so the pipeline can retry or escalate them.
+    model. The model reads the descriptions of claims inside the lookback period, and isn't
+    called when there are none. Model errors propagate, so the pipeline can retry or escalate them.
     """
     stage = policy.finding_categories.enrichment
-    require_preconditions_implemented(stage)
+
     property_record = records.find_property_record(application.business_id)
     claims_history = records.find_claims_history(application.business_id)
     found = {"property_records": property_record, "claims_history": claims_history}
@@ -41,24 +37,30 @@ async def enrichment_agent(
             property_record=property_record,
             claims_history=claims_history,
             missing_sources=missing,
-            claims_in_lookback=[],
-            undeclared_claims=0,
+            claims_in_lookback=None,
+            undeclared_claims=None,
             findings=[],
             discarded_findings=[],
             referral_triggers=[],
         )
 
     start = _lookback_start(application.submitted_on, policy.loss_lookback_years)
-    claims = [claim for claim in claims_history.claims if claim.date_of_loss >= start]
+    claims = [
+        claim
+        for claim in claims_history.claims
+        if start <= claim.date_of_loss <= application.submitted_on
+    ]
     undeclared = max(0, len(claims) - application.prior_claims_last_3_years)
+    # A claim with no description still counts, but gives the model nothing to quote.
+    descriptions = {claim.claim_id: claim.description for claim in claims if claim.description}
 
     findings, discarded = [], []
-    if claims:
+    if descriptions:
         prompt = Prompt(
-            system=system_prompt("enrichment_v1", stage), user=_user_prompt(application, claims)
+            system=system_prompt("enrichment_v2", stage),
+            user=_user_prompt(application, descriptions),
         )
         reasoning = await model.generate(EnrichmentReasoning, prompt, record_usage=record_usage)
-        descriptions = {claim.claim_id: claim.description for claim in claims}
         findings, discarded = verify_findings(
             reasoning.findings,
             stage,
@@ -87,12 +89,14 @@ def _lookback_start(submitted_on: date, years: int) -> date:
         return submitted_on.replace(year=submitted_on.year - years, day=28)
 
 
-def _user_prompt(application: Application, claims: list[Claim]) -> str:
+def _user_prompt(application: Application, descriptions: dict[str, str]) -> str:
+    # One JSON object: JSON escaping keeps each claim's text inside its own string, so text
+    # that imitates a delimiter can't change where one claim ends and the next begins.
     fields = application.model_dump(mode="json", exclude={"business_description"})
-    blocks = "\n".join(
-        f'<claim id="{claim.claim_id}">\n{claim.description}\n</claim>' for claim in claims
-    )
-    return (
-        f"<application_fields>\n{json.dumps(fields, indent=2)}\n</application_fields>\n\n"
-        f"<claims>\n{blocks}\n</claims>"
+    claims = [
+        {"claim_id": claim_id, "description": description}
+        for claim_id, description in descriptions.items()
+    ]
+    return json.dumps(
+        {"application_fields": fields, "claims": claims}, indent=2, ensure_ascii=False
     )

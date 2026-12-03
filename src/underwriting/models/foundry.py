@@ -14,7 +14,7 @@ from anthropic import AnthropicFoundry, AsyncAnthropicFoundry
 from langchain_anthropic import ChatAnthropic
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.messages.ai import UsageMetadata
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from underwriting.config import Settings
 from underwriting.models.base import ModelAdapter, ModelUsage, Prompt, UsageSink
@@ -63,19 +63,24 @@ class FoundryAdapter:
             ) from error
 
         raw = result["raw"]
-        metadata = raw.usage_metadata if isinstance(raw, AIMessage) else None
-        if metadata is None:
+        if not isinstance(raw, AIMessage) or raw.usage_metadata is None:
             raise StructuredOutputError(f"{self.deployment} returned a response without usage")
-        record_usage(self._usage(metadata))
+        record_usage(self._usage(raw.usage_metadata))
 
-        parsing_error = result["parsing_error"]
-        if parsing_error is not None or result["parsed"] is None:
-            stop_reason = raw.response_metadata.get("stop_reason")
+        # LangChain's parser repairs truncated JSON, so its "parsed" result isn't used: a
+        # cut-off answer must fail and be retried, not pass with its missing parts dropped.
+        stop_reason = raw.response_metadata.get("stop_reason")
+        if stop_reason != "end_turn":
+            raise StructuredOutputError(
+                f"{self.deployment} did not finish its answer (stop_reason={stop_reason})"
+            )
+        try:
+            return schema.model_validate_json(raw.text)
+        except ValidationError as error:
             raise StructuredOutputError(
                 f"{self.deployment} response did not match {schema.__name__} "
-                f"(stop_reason={stop_reason}): {parsing_error}"
-            ) from parsing_error
-        return result["parsed"]
+                f"(stop_reason={stop_reason}): {error}"
+            ) from error
 
     def _usage(self, metadata: UsageMetadata) -> ModelUsage:
         details = metadata.get("input_token_details", {})
@@ -93,7 +98,7 @@ def build_foundry_adapter(
 ) -> FoundryAdapter:
     """Build an adapter for one Foundry deployment. `http_client` lets tests fake the network."""
     client_args = {
-        "api_key": settings.foundry_api_key,
+        "api_key": settings.require_api_key(),
         # Always pass the full endpoint: given None, the SDK falls back to reading
         # ANTHROPIC_FOUNDRY_* variables itself, bypassing Settings.
         "base_url": settings.foundry_endpoint,

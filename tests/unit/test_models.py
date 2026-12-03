@@ -142,6 +142,43 @@ async def test_foundry_adapter_invalid_response_records_usage_before_raising(
     assert [(u.input_tokens, u.output_tokens) for u in usage] == [(20, 7)]
 
 
+# JSON cut off mid-object. LangChain's parser repairs partial JSON, so this would otherwise
+# pass as a complete answer.
+@pytest.fixture(params=["max_tokens", "end_turn"], ids=["max_tokens", "end_turn"])
+def truncated_response_adapter(request, settings, fake_foundry) -> FoundryAdapter:
+    fake_foundry.body = messages_response('{"answer": 4', input_tokens=20, output_tokens=7) | {
+        "stop_reason": request.param
+    }
+    return _opus(settings, fake_foundry.client())
+
+
+async def test_foundry_adapter_truncated_json_raises_structured_output_error(
+    truncated_response_adapter,
+):
+    with pytest.raises(StructuredOutputError):
+        await _generate(truncated_response_adapter)
+
+
+async def test_foundry_adapter_truncated_json_records_usage_before_raising(
+    truncated_response_adapter,
+):
+    usage = []
+
+    await error_from(truncated_response_adapter.generate(Answer, PROMPT, record_usage=usage.append))
+
+    assert [(u.input_tokens, u.output_tokens) for u in usage] == [(20, 7)]
+
+
+async def test_foundry_adapter_max_tokens_stop_with_complete_json_raises_structured_output_error(
+    settings, fake_foundry
+):
+    fake_foundry.body = messages_response('{"answer": 4}') | {"stop_reason": "max_tokens"}
+    adapter = _opus(settings, fake_foundry.client())
+
+    with pytest.raises(StructuredOutputError, match="stop_reason=max_tokens"):
+        await _generate(adapter)
+
+
 async def test_foundry_adapter_refusal_raises_structured_output_error(settings, fake_foundry):
     fake_foundry.body = messages_response("") | {"content": [], "stop_reason": "refusal"}
     adapter = _opus(settings, fake_foundry.client())
@@ -151,6 +188,22 @@ async def test_foundry_adapter_refusal_raises_structured_output_error(settings, 
 
 
 # --- Foundry adapter: the request it sends ---------------------------------------------
+
+
+def _recording_headers(headers: dict) -> httpx2.AsyncClient:
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        headers.update(request.headers)
+        return httpx2.Response(200, json=messages_response('{"answer": 4}'))
+
+    return httpx2.AsyncClient(transport=httpx2.MockTransport(handle))
+
+
+async def test_foundry_adapter_request_sends_the_api_key(settings):
+    headers = {}
+
+    await _generate(_opus(settings, _recording_headers(headers)))
+
+    assert headers["api-key"] == "test-key"
 
 
 @pytest.fixture
