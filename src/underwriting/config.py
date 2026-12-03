@@ -21,9 +21,9 @@ class Settings(BaseModel):
     foundry_resource: str | None = None
     foundry_base_url: str | None = None
     # On Microsoft Foundry the `model` parameter is the deployment name.
-    model: str = "claude-opus-5-5"
+    model: str = "claude-opus-5"
     # A second deployment, used only when the primary is unavailable. None disables it.
-    fallback_model: str | None = "claude-sonnet-5-5"
+    fallback_model: str | None = "claude-sonnet-5"
     effort: Effort = "medium"
     max_output_tokens: int = Field(default=16_000, gt=0)
     request_timeout_s: float = Field(default=45.0, gt=0)

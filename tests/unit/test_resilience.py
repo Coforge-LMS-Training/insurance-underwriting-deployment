@@ -19,7 +19,7 @@ class _Model(BaseModel):
 
 def _validation_error() -> ValidationError:
     try:
-        _Model(value="not a number")
+        _Model.model_validate({"value": "not a number"})
     except ValidationError as error:
         return error
     raise AssertionError("expected a ValidationError")
@@ -33,8 +33,9 @@ def _validation_error() -> ValidationError:
         ModelUnavailableError("529 overloaded"),
         NodeTimeoutError("risk_scoring", 61.0, kind="run", run_timeout=60.0),
     ],
+    ids=["injected_timeout", "structured_output", "model_unavailable", "node_timeout"],
 )
-def test_operational_failures_are_retried(error):
+def test_is_retryable_operational_failure_is_true(error):
     assert is_retryable(error)
 
 
@@ -48,15 +49,30 @@ def test_operational_failures_are_retried(error):
         _validation_error(),
         KeyError("bug"),
     ],
+    ids=[
+        "plain_value_error",
+        "builtin_timeout",
+        "configuration",
+        "model_request",
+        "pydantic_validation",
+        "key_error",
+    ],
 )
-def test_other_errors_are_not_retried(error):
+def test_is_retryable_other_error_is_false(error):
     assert not is_retryable(error)
 
 
-def test_retry_policy_matches_the_plan():
-    policy = build_retry_policy()
+def test_retry_policy_max_attempts_is_3():
+    assert build_retry_policy().max_attempts == 3
 
-    assert policy.max_attempts == 3
-    assert policy.initial_interval == 1.0
-    assert policy.jitter is True
-    assert policy.retry_on is is_retryable
+
+def test_retry_policy_initial_interval_is_1_second():
+    assert build_retry_policy().initial_interval == 1.0
+
+
+def test_retry_policy_jitter_is_enabled():
+    assert build_retry_policy().jitter is True
+
+
+def test_retry_policy_retry_on_is_the_is_retryable_predicate():
+    assert build_retry_policy().retry_on is is_retryable

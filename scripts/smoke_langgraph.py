@@ -50,7 +50,7 @@ from underwriting.resilience import (
 FAST_RETRY = build_retry_policy(initial_interval=0.01)
 # USD per million tokens (input, output); platform.claude.com pricing, checked 2026-12-02.
 # Keyed by model ID: this assumes each deployment is named after its model, the Foundry default.
-PRICE_PER_MTOK = {"claude-opus-5-5": (4.00, 20.00), "claude-sonnet-5-5": (2.00, 10.00)}
+PRICE_PER_MTOK = {"claude-opus-5": (5.00, 25.00), "claude-sonnet-5": (2.00, 10.00)}
 PROMPT = Prompt(system="Answer arithmetic questions.", user="What is 2 + 2?")
 
 
@@ -310,7 +310,7 @@ def fake_foundry_settings(fallback_model: str | None = None) -> Settings:
 
 def fake_adapter(handler: Callable[[httpx2.Request], httpx2.Response]):
     client = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
-    return build_foundry_adapter(fake_foundry_settings(), "claude-opus-5-5", http_client=client)
+    return build_foundry_adapter(fake_foundry_settings(), "claude-opus-5", http_client=client)
 
 
 def fake_messages_response(text: str) -> dict:
@@ -318,7 +318,7 @@ def fake_messages_response(text: str) -> dict:
         "id": "msg_smoke",
         "type": "message",
         "role": "assistant",
-        "model": "claude-opus-5-5",
+        "model": "claude-opus-5",
         "content": [{"type": "text", "text": text}],
         "stop_reason": "end_turn",
         "stop_sequence": None,
@@ -395,18 +395,18 @@ async def check_fallback() -> str:
     def handler(request: httpx2.Request) -> httpx2.Response:
         deployment = json.loads(request.content)["model"]
         deployments.append(deployment)
-        if deployment == "claude-opus-5-5":
+        if deployment == "claude-opus-5":
             return httpx2.Response(529, json={"type": "error", "error": {"type": "overloaded"}})
         return httpx2.Response(200, json=fake_messages_response('{"answer": 4}'))
 
     client = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
-    adapter = build_model_adapter(fake_foundry_settings("claude-sonnet-5-5"), http_client=client)
+    adapter = build_model_adapter(fake_foundry_settings("claude-sonnet-5"), http_client=client)
     usage: list[ModelUsage] = []
     answer = await adapter.generate(Answer, PROMPT, record_usage=usage.append)
     assert answer.answer == 4
-    assert deployments == ["claude-opus-5-5", "claude-sonnet-5-5"], f"calls {deployments}"
-    assert [u.model for u in usage] == ["claude-sonnet-5-5"]
-    return "primary 529 → fallback claude-sonnet-5-5 answered; usage priced as the fallback"
+    assert deployments == ["claude-opus-5", "claude-sonnet-5"], f"calls {deployments}"
+    assert [u.model for u in usage] == ["claude-sonnet-5"]
+    return "primary 529 → fallback claude-sonnet-5 answered; usage priced as the fallback"
 
 
 # --- live checks ------------------------------------------------------------------------

@@ -1,6 +1,7 @@
 """Offline fakes: a fake Foundry endpoint behind the real SDK, and a scripted model adapter."""
 
 import json
+from collections.abc import Awaitable
 from dataclasses import dataclass, field
 
 import httpx2
@@ -11,12 +12,21 @@ from underwriting.models import ModelUsage, Prompt, UsageSink
 ERROR_BODY = {"type": "error", "error": {"type": "api_error", "message": "simulated"}}
 
 
+async def error_from(call: Awaitable[object]) -> Exception:
+    """The exception `call` raises, so tests can assert one fact about a failed call."""
+    try:
+        await call
+    except Exception as error:
+        return error
+    raise AssertionError("expected the call to raise")
+
+
 def messages_response(text: str, *, input_tokens: int = 12, output_tokens: int = 5) -> dict:
     return {
         "id": "msg_test",
         "type": "message",
         "role": "assistant",
-        "model": "claude-opus-5-5",
+        "model": "claude-opus-5",
         "content": [{"type": "text", "text": text}],
         "stop_reason": "end_turn",
         "stop_sequence": None,
