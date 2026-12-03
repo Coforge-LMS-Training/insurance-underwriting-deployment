@@ -1,0 +1,69 @@
+{
+  "disclaimer": "Synthetic property records and claims histories for a lab exercise. The businesses, buildings and claims are invented.",
+  "property_records": {
+    "BUS-001": {
+      "record_id": "PROP-BUS-001",
+      "year_built": 2004,
+      "construction": "masonry_noncombustible",
+      "sprinklered": true,
+      "protection_class": 2
+    },
+    "BUS-002": {
+      "record_id": "PROP-BUS-002",
+      "year_built": 1962,
+      "construction": "joisted_masonry",
+      "sprinklered": false,
+      "protection_class": 3
+    },
+    "BUS-003": {
+      "record_id": "PROP-BUS-003",
+      "year_built": 1988,
+      "construction": "joisted_masonry",
+      "sprinklered": true,
+      "protection_class": 4
+    },
+    "BUS-004": {
+      "record_id": "PROP-BUS-004",
+      "year_built": 1995,
+      "construction": "frame",
+      "sprinklered": true,
+      "protection_class": 5
+    }
+  },
+  "claims_history": {
+    "BUS-001": {
+      "record_id": "LOSS-BUS-001",
+      "claims": []
+    },
+    "BUS-002": {
+      "record_id": "LOSS-BUS-002",
+      "claims": [
+        {
+          "claim_id": "CLM-002-01",
+          "date_of_loss": "2025-08-14",
+          "coverage": "property",
+          "cause_code": "FIRE-OTHER",
+          "amount_paid": 18400,
+          "description": "Fire originated in the exhaust duct serving the wood-burning oven and was put out by the hood suppression system. Smoke damage to the dining room; the restaurant was closed for 9 days."
+        }
+      ]
+    },
+    "BUS-003": {
+      "record_id": "LOSS-BUS-003",
+      "claims": [
+        {
+          "claim_id": "CLM-003-01",
+          "date_of_loss": "2025-03-22",
+          "coverage": "property",
+          "cause_code": "FIRE-COOKING",
+          "amount_paid": 26750,
+          "description": "Grease fire on the charbroiler spread into the hood; the suppression system discharged and put it out. Kitchen equipment replaced; closed for 4 days."
+        }
+      ]
+    },
+    "BUS-004": {
+      "record_id": "LOSS-BUS-004",
+      "claims": []
+    }
+  }
+}

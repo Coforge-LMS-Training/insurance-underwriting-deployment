@@ -248,7 +248,7 @@ Work test-first: write the failing test, make the smallest change that passes, r
 
 ### Phase 0 — Setup
 
-- [ ] Review `DOMAIN.md` and the `data/` fixtures; resolve the open decision in Section 4. *(Decision resolved; `data/applications.json` and `data/external_records.json` still to be written.)*
+- [x] Review `DOMAIN.md` and the `data/` fixtures; resolve the open decision in Section 4. *(`data/applications.json` and `data/external_records.json` written; each expected outcome re-derived from `policy_v1.json` by an independent script.)*
 - [x] **First commit:** `PLAN.md`, `DOMAIN.md` and `data/`, before any implementation code. This commit is the evidence that the design came first (rubric item 1).
 - [x] Initialize the uv project, lock file, Ruff, pytest, `.env.example` and `.gitignore` (`report/`, `artifacts/`).
 - [ ] CI workflow (`ruff check`, `ruff format --check`, `pytest -m "not llm"`), running on every push from now on. Part 6 is only *captured* last; CI runs throughout.
