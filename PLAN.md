@@ -306,8 +306,8 @@ The lab names the functions: `intake_agent`, `enrichment_agent`, `risk_scoring_a
 
 Follow the lab's order: connect two agents, add tracing, confirm a clear trace, then add the remaining agents one at a time.
 
-- [ ] `StateGraph(CaseState)` with the intake and enrichment nodes, the intake business-routing edge and the shared error handler; confirm enrichment receives what it needs.
-- [ ] Async SQLite checkpointing with `thread_id = {case_id}:{run_id}`; test readback.
+- [x] `StateGraph(CaseState)` with the intake and enrichment nodes, the intake business-routing edge and the shared error handler; confirm enrichment receives what it needs.
+- [x] Async SQLite checkpointing with `thread_id = {case_id}:{run_id}`; test readback.
 - [ ] Tracing for every agent: what it received, what it produced, duration and token usage. JSONL attempt records written in `finally`, outside graph state; Langfuse callback plus an explicit observation per agent with its business input and output; flush before the CLI exits.
 - [ ] Confirm the two-agent trace is clear before adding more.
 - [ ] Add `risk_scoring_agent`; confirm the handoff and its trace. Then `recommendation_agent`; confirm again.

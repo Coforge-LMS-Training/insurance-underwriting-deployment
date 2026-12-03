@@ -290,3 +290,11 @@ class ProposedRecommendation(_Contract):
     uncertainty_reasons: list[UnknownInput]
     information_requests: list[InformationRequest]
     memo: Memo
+
+
+class StageFailure(_Contract):
+    """An LLM stage that still failed after its retries; the case escalates (ESC_STAGE_FAILURE)."""
+
+    stage: str
+    error_type: str
+    message: str

@@ -1,0 +1,188 @@
+"""The underwriting workflow as a LangGraph graph: nodes, routing, error handling, checkpoints.
+
+Agents never see the case record: each node wrapper passes its agent only the typed inputs it
+needs and returns the agent's output as a state update (PLAN.md Section 3).
+"""
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Literal, TypedDict
+
+import aiosqlite
+from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
+from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+from langgraph.errors import NodeError
+from langgraph.graph import END, START, StateGraph
+from langgraph.graph.state import CompiledStateGraph
+from langgraph.runtime import Runtime
+from langgraph.types import Command, RetryPolicy
+from pydantic import BaseModel
+
+from underwriting import schemas
+from underwriting.agents.enrichment import enrichment_agent
+from underwriting.agents.intake import intake_agent
+from underwriting.models import ModelAdapter, ModelUsage
+from underwriting.policy import Policy
+from underwriting.providers import RecordsProvider
+from underwriting.resilience import build_retry_policy, is_retryable
+from underwriting.schemas import (
+    EnrichmentData,
+    StageFailure,
+    ValidatedApplication,
+    ValidationIssue,
+)
+
+# 3 attempts with backoff and jitter (PLAN.md Section 8).
+DEFAULT_RETRY_POLICY = build_retry_policy()
+# Escalation codes (policy escalation_reasons).
+ESC_INCOMPLETE_APPLICATION = "ESC_INCOMPLETE_APPLICATION"
+ESC_MISSING_RECORDS = "ESC_MISSING_RECORDS"
+ESC_STAGE_FAILURE = "ESC_STAGE_FAILURE"
+
+
+class CaseState(TypedDict, total=False):
+    """The shared case record. Each stage writes only its own fields (PLAN.md CaseState)."""
+
+    case_id: str
+    run_id: str
+    policy_version: str
+    raw_application: dict[str, Any]
+    validated_application: ValidatedApplication | None
+    validation_issues: list[ValidationIssue]
+    enrichment_data: EnrichmentData | None
+    status: Literal["escalated"]
+    failure: StageFailure | None
+    escalation_reason: str | None
+
+
+@dataclass(frozen=True)
+class Dependencies:
+    """What the agents are given, passed per run through LangGraph's runtime context."""
+
+    policy: Policy
+    model: ModelAdapter
+    records: RecordsProvider
+
+
+def _ignore_usage(_: ModelUsage) -> None:
+    # Usage gets recorded per attempt once tracing is added (the next Phase 3 step).
+    pass
+
+
+async def intake_node(state: CaseState, runtime: Runtime[Dependencies]) -> CaseState:
+    deps = runtime.context
+    result = await intake_agent(
+        state["raw_application"],
+        policy=deps.policy,
+        model=deps.model,
+        record_usage=_ignore_usage,
+    )
+    return {
+        "validated_application": result.validated_application,
+        "validation_issues": result.validation_issues,
+    }
+
+
+async def enrichment_node(state: CaseState, runtime: Runtime[Dependencies]) -> CaseState:
+    validated = state.get("validated_application")
+    if validated is None:
+        raise ValueError("enrichment needs a validated application; routing should prevent this")
+    deps = runtime.context
+    enrichment = await enrichment_agent(
+        validated.application,
+        policy=deps.policy,
+        records=deps.records,
+        model=deps.model,
+        record_usage=_ignore_usage,
+    )
+    return {"enrichment_data": enrichment}
+
+
+async def escalate(state: CaseState) -> CaseState:
+    """Record why the case goes to human review; escalated cases never get a decision."""
+    return {"status": "escalated", "escalation_reason": _escalation_reason(state)}
+
+
+def _escalation_reason(state: CaseState) -> str:
+    if state.get("failure") is not None:
+        return ESC_STAGE_FAILURE
+    if state.get("validation_issues"):
+        return ESC_INCOMPLETE_APPLICATION
+    enrichment = state.get("enrichment_data")
+    if enrichment is not None and enrichment.missing_sources:
+        return ESC_MISSING_RECORDS
+    raise ValueError("escalate was reached without a reason to escalate")
+
+
+def handle_stage_error(state: CaseState, error: NodeError) -> Command:
+    """Shared by every LLM node; LangGraph calls it once the node's retries are used up.
+
+    An operational failure escalates the case. Anything else (a rejected request, a
+    configuration error, a bug) is re-raised, so it surfaces as a technical failure and is
+    never recorded as an underwriting escalation.
+    """
+    if not is_retryable(error.error):
+        raise error.error
+    failure = StageFailure(
+        stage=error.node, error_type=type(error.error).__name__, message=str(error.error)
+    )
+    return Command(update={"failure": failure}, goto="escalate")
+
+
+def _after_intake(state: CaseState) -> Literal["enrichment", "escalate"]:
+    return "escalate" if state.get("validation_issues") else "enrichment"
+
+
+def _after_enrichment(state: CaseState) -> str:
+    enrichment = state.get("enrichment_data")
+    return "escalate" if enrichment is None or enrichment.missing_sources else END
+
+
+def build_graph(
+    *,
+    node_timeout_s: float,
+    retry_policy: RetryPolicy = DEFAULT_RETRY_POLICY,
+    checkpointer: BaseCheckpointSaver | None = None,
+) -> CompiledStateGraph:
+    graph = StateGraph(CaseState, context_schema=Dependencies)
+    llm_stage = {
+        "retry_policy": retry_policy,
+        "timeout": node_timeout_s,
+        "error_handler": handle_stage_error,
+    }
+    graph.add_node("intake", intake_node, **llm_stage)
+    graph.add_node("enrichment", enrichment_node, **llm_stage)
+    graph.add_node("escalate", escalate)
+
+    graph.add_edge(START, "intake")
+    graph.add_conditional_edges("intake", _after_intake, ["enrichment", "escalate"])
+    graph.add_conditional_edges("enrichment", _after_enrichment, ["escalate", END])
+    graph.add_edge("escalate", END)
+    return graph.compile(checkpointer=checkpointer)
+
+
+def checkpoint_serializer() -> JsonPlusSerializer:
+    """A serializer that rebuilds only the pipeline's own contracts from a checkpoint.
+
+    By default LangGraph rebuilds any type a checkpoint names, so whoever can write to the
+    database could choose what runs on load; it also warns that unlisted types will be
+    blocked in a future version. An unlisted type comes back as plain data.
+    """
+    contracts = [
+        (schemas.__name__, name)
+        for name, value in vars(schemas).items()
+        if isinstance(value, type)
+        and issubclass(value, BaseModel)
+        and value.__module__ == schemas.__name__
+    ]
+    return JsonPlusSerializer(allowed_msgpack_modules=contracts)
+
+
+@asynccontextmanager
+async def open_checkpointer(path: Path) -> AsyncIterator[AsyncSqliteSaver]:
+    """SQLite checkpoints with the restricted serializer (from_conn_string can't take one)."""
+    async with aiosqlite.connect(path) as connection:
+        yield AsyncSqliteSaver(connection, serde=checkpoint_serializer())

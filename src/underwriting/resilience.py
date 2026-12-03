@@ -45,12 +45,17 @@ def is_retryable(error: BaseException) -> bool:
     return isinstance(error, (RetryableStageError, NodeTimeoutError))
 
 
-def build_retry_policy(*, max_attempts: int = 3, initial_interval: float = 1.0) -> RetryPolicy:
-    """3 attempts in total, exponential backoff with jitter, explicit predicate (PLAN.md §8)."""
+def build_retry_policy(
+    *, max_attempts: int = 3, initial_interval: float = 1.0, jitter: bool = True
+) -> RetryPolicy:
+    """3 attempts in total, exponential backoff with jitter, explicit predicate (PLAN.md §8).
+
+    LangGraph's jitter adds up to a second per retry; tests turn it off to stay fast.
+    """
     return RetryPolicy(
         initial_interval=initial_interval,
         backoff_factor=2.0,
         max_attempts=max_attempts,
-        jitter=True,
+        jitter=jitter,
         retry_on=is_retryable,
     )
