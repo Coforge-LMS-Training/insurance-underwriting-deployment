@@ -184,6 +184,9 @@ underwriting-pipeline/
 ├── uv.lock
 ├── .env.example
 ├── .gitignore
+├── .dockerignore
+├── Dockerfile                 # the pipeline image
+├── compose.yaml               # app, and report (TeX Live) for report.pdf
 ├── .github/workflows/ci.yml
 ├── src/underwriting/
 │   ├── config.py
@@ -251,9 +254,10 @@ Work test-first: write the failing test, make the smallest change that passes, r
 - [x] Review `DOMAIN.md` and the `data/` fixtures; resolve the open decision in Section 4. *(`data/applications.json` and `data/external_records.json` written; each expected outcome re-derived from `policy_v1.json` by an independent script.)*
 - [x] **First commit:** `PLAN.md`, `DOMAIN.md` and `data/`, before any implementation code. This commit is the evidence that the design came first (rubric item 1).
 - [x] Initialize the uv project, lock file, Ruff, pytest, `.env.example` and `.gitignore` (`report/`, `artifacts/`).
-- [ ] CI workflow (`ruff check`, `ruff format --check`, `pytest -m "not llm"`), running on every push from now on. Part 6 is only *captured* last; CI runs throughout.
-- [ ] Report skeleton (local only): `report/report.tex` with one section per deliverable item, reading images from `report/screenshots/`. A missing screenshot renders as a labeled placeholder, so the report builds from day one: `latexmk -pdf -cd report/report.tex`.
-- [ ] Write `scripts/smoke_langgraph.py` and verify on the installed versions:
+- [x] CI workflow (`ruff check`, `ruff format --check`, `pytest -m "not llm"`), running on every push from now on. Part 6 is only *captured* last; CI runs throughout.
+- [x] Report skeleton (local only): `report/report.tex` with one section per deliverable item, reading images from `report/screenshots/`. A missing screenshot renders as a labeled placeholder, so the report builds from day one: `docker compose run --rm report` (TeX Live container running `latexmk -pdf -cd report/report.tex`; no local LaTeX install).
+- [x] Containers: `Dockerfile` (the pipeline: Python 3.12, locked dependencies, non-root; secrets passed from `.env` at run time, never baked in) and `compose.yaml` (`app`, and `report` for the PDF).
+- [x] Write `scripts/smoke_langgraph.py` and verify on the installed versions (2026-12-02: 16 of 16 checks pass, live calls and Langfuse included, inside the container):
   - the custom retry predicate retries `InjectedTimeout` and `StructuredOutputError` but not a plain `ValueError`;
   - after retries run out, an error handler returning `Command(goto="escalate")` routes to `escalate`, and the failed node's normal successor never runs;
   - an error the handler re-raises propagates out of `ainvoke` as a technical failure;

@@ -1,0 +1,20 @@
+# docker compose run --rm app                                  # Phase 0 smoke checks (offline)
+# docker compose run --rm app uv run python scripts/smoke_langgraph.py --live
+# docker compose run --rm app uv run pytest -m "not llm"
+# docker compose run --rm report                               # rebuild report/report.pdf
+services:
+  app:
+    build: .
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - ./artifacts:/app/artifacts
+
+  # TeX Live with latexmk; report/ stays on the host and is never committed.
+  report:
+    image: texlive/texlive:latest-small
+    working_dir: /work
+    volumes:
+      - ./report:/work/report
+    command: latexmk -pdf -cd report/report.tex
