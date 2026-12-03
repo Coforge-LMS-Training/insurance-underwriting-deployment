@@ -1,6 +1,6 @@
 # Implementation Plan — Multi-Agent Underwriting Pipeline
 
-**Status:** Phase 0 (setup) complete; Phase 1 (state and memory design) in progress.
+**Status:** Phases 0–2 complete (setup, state and memory design, the four agents); Phase 3 (pipeline with tracing) in progress: intake and enrichment connected, with checkpoints and tracing.
 **Companion files:**
 - `DOMAIN.md`: the business domain (restaurant BOP underwriting), what each agent does in business terms, the policy explained, and a full worked example. Read it before working on agents, prompts or policy.
 - `data/policy_v1.json`: the authoritative underwriting rules.
@@ -288,12 +288,12 @@ The lab asks for two things: the choice (shared state or message passing) with i
 
 The lab names the functions: `intake_agent`, `enrichment_agent`, `risk_scoring_agent` and `recommendation_agent`. Each makes an LLM call for its reasoning step and is tested with a hardcoded, known input before anything is connected.
 
-- [ ] Pydantic contracts, data providers, policy loader. (Error types, the model adapter factory and its fakes exist since Phase 0.)
+- [x] Pydantic contracts, data providers, policy loader. (Error types, the model adapter factory and its fakes exist since Phase 0.)
 - [x] `intake_agent`: required-field and type checks (APP-004: missing fields are blocking issues); description consistency check with quote verification (APP-002: no findings, plus a business summary); an uncaptured exposure raises `RT_APPLICATION_INCONSISTENCY`; invalid output.
 - [x] `enrichment_agent`: property and claims lookups by `business_id`, source availability, claim count and verified historical differences. The enrichment prompt asks for evidence about conditions at the time of loss.
 - [x] `risk_scoring_agent`: knockouts, all six risk factors, `FIRE-OTHER` classification with quote verification, unclassified claim gives a 10/20 score range, boundary values.
 - [x] `recommendation_agent`: decision precedence, reason codes, information requests and memo. Cover a 30–35 referral with missing sprinkler status and a 65–75 denial with an unresolved loss.
-- [ ] One test file per agent (`tests/unit/test_intake_agent.py` and so on), each with a hardcoded input and the expected business result from `DOMAIN.md` Section 7. Fake model responses in CI; one live-model run per agent (marked `llm`), since fakes don't show the LLM reasons well.
+- [x] One test file per agent (`tests/unit/test_intake_agent.py` and so on), each with a hardcoded input and the expected business result from `DOMAIN.md` Section 7. Fake model responses in CI; one live-model run per agent (marked `llm`), since fakes don't show the LLM reasons well.
 - [ ] Screenshot each agent's passing test output into `report/screenshots/`.
 
 **Exit gate:** four agents callable and tested without LangGraph, Langfuse or network in unit tests.
