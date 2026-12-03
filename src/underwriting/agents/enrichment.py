@@ -9,6 +9,8 @@ from underwriting.policy import Policy
 from underwriting.providers import RecordsProvider
 from underwriting.schemas import Application, EnrichmentData, EnrichmentReasoning
 
+PROMPT_VERSION = "enrichment_v2"
+
 
 async def enrichment_agent(
     application: Application,
@@ -57,7 +59,7 @@ async def enrichment_agent(
     findings, discarded = [], []
     if descriptions:
         prompt = Prompt(
-            system=system_prompt("enrichment_v2", stage),
+            system=system_prompt(PROMPT_VERSION, stage),
             user=_user_prompt(application, descriptions),
         )
         reasoning = await model.generate(EnrichmentReasoning, prompt, record_usage=record_usage)

@@ -79,7 +79,7 @@ Every field is required (`policy_v1.json`, `application_required_fields`). A mis
 | **Enrichment** | The validated `Application` from intake | Quote the named claim when cooking equipment or suppression at the time of loss differs from today's declaration | Look up both records by `business_id`, compare the lookback count with the declared count, and verify each finding | `EnrichmentData` with records and verified findings |
 | **Risk scoring** | Application + enrichment + policy | Classify claims with the generic cause code `FIRE-OTHER` as cooking-related or not, quoting the claim description; explain what drives the score | Knockouts; the six rules; quote verification; score range | `RiskAssessment` |
 | **Recommendation** | Application + enrichment + assessment + policy | Write the underwriter memo: a one-sentence summary plus cited points | Decision precedence; reason codes; information requests from the policy; write the headline from the decision; validate the memo against the memo contract | `ProposedRecommendation` |
-| **Guardrail** (code) | Proposed recommendation + assessment | — | Check the decision against policy precedence and each memo citation against the case's recorded reason codes, including applicable uncertainty reasons | Final recommendation or escalation |
+| **Guardrail** (code) | Proposed recommendation + application + enrichment + assessment | — | Check the decision against policy precedence, each reason code and memo citation against the case's recorded reasons (including applicable uncertainty reasons), and the headline against the decision | Final recommendation; a failed check forces a referral that lists what failed (policy `guardrail`) |
 
 ### Findings: the LLM reports, code decides
 

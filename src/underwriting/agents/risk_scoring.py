@@ -32,7 +32,8 @@ from underwriting.schemas import (
     UnknownInput,
 )
 
-PROMPT_PATH = Path(__file__).resolve().parents[1] / "prompts" / "risk_scoring_v1.md"
+PROMPT_VERSION = "risk_scoring_v1"
+PROMPT_PATH = Path(__file__).resolve().parents[1] / "prompts" / f"{PROMPT_VERSION}.md"
 
 
 async def risk_scoring_agent(

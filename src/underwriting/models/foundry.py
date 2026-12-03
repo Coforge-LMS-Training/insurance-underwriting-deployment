@@ -12,6 +12,7 @@ import anthropic
 import httpx2
 from anthropic import AnthropicFoundry, AsyncAnthropicFoundry
 from langchain_anthropic import ChatAnthropic
+from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.messages.ai import UsageMetadata
 from pydantic import BaseModel, ValidationError
@@ -38,8 +39,8 @@ class FoundryAdapter:
     ) -> T:
         """Call the model with structured outputs and return a validated `schema` instance.
 
-        No config is passed: LangChain takes the caller's run config (such as the Langfuse
-        callback set when the graph is invoked) from context, so tracing needs no plumbing.
+        Tracing callbacks are attached to the chat model when it is built, so only the model
+        call is traced, not each LangChain step that parses its output.
         """
         structured = self.chat_model.with_structured_output(
             schema, method="json_schema", include_raw=True
@@ -94,9 +95,14 @@ class FoundryAdapter:
 
 
 def build_foundry_adapter(
-    settings: Settings, deployment: str, *, http_client: httpx2.AsyncClient | None = None
+    settings: Settings,
+    deployment: str,
+    *,
+    http_client: httpx2.AsyncClient | None = None,
+    callbacks: list[BaseCallbackHandler] | None = None,
 ) -> FoundryAdapter:
-    """Build an adapter for one Foundry deployment. `http_client` lets tests fake the network."""
+    """Build an adapter for one Foundry deployment. `http_client` lets tests fake the network;
+    `callbacks` (such as Langfuse's handler) see each model call."""
     client_args = {
         "api_key": settings.require_api_key(),
         # Always pass the full endpoint: given None, the SDK falls back to reading
@@ -119,16 +125,24 @@ def build_foundry_adapter(
         timeout=settings.request_timeout_s,
         stop=None,
         max_retries=0,
+        callbacks=callbacks,
     )
     return FoundryAdapter(chat_model, deployment)
 
 
 def build_model_adapter(
-    settings: Settings, *, http_client: httpx2.AsyncClient | None = None
+    settings: Settings,
+    *,
+    http_client: httpx2.AsyncClient | None = None,
+    callbacks: list[BaseCallbackHandler] | None = None,
 ) -> ModelAdapter:
     """The primary deployment, wrapped with the fallback deployment when one is configured."""
-    primary = build_foundry_adapter(settings, settings.model, http_client=http_client)
+    primary = build_foundry_adapter(
+        settings, settings.model, http_client=http_client, callbacks=callbacks
+    )
     if settings.fallback_model is None:
         return primary
-    fallback = build_foundry_adapter(settings, settings.fallback_model, http_client=http_client)
+    fallback = build_foundry_adapter(
+        settings, settings.fallback_model, http_client=http_client, callbacks=callbacks
+    )
     return FallbackAdapter(primary, fallback)

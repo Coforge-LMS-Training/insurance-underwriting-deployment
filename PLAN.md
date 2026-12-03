@@ -1,6 +1,6 @@
 # Implementation Plan — Multi-Agent Underwriting Pipeline
 
-**Status:** Phase 0 (setup) complete; Phase 1 (state and memory design) in progress.
+**Status:** Phases 0–2 complete (setup, state and memory design, the four agents); Phase 3 (pipeline with tracing) in progress: intake and enrichment connected, with checkpoints and tracing.
 **Companion files:**
 - `DOMAIN.md`: the business domain (restaurant BOP underwriting), what each agent does in business terms, the policy explained, and a full worked example. Read it before working on agents, prompts or policy.
 - `data/policy_v1.json`: the authoritative underwriting rules.
@@ -62,8 +62,8 @@ flowchart TD
     E -->|required evidence missing| H
     R --> N[Recommendation agent]
     N --> G[Deterministic guardrail]
-    G -->|valid| F[Finalize]
-    G -->|conflict or material uncertainty| H
+    G -->|valid: proposed decision| F[Finalize]
+    G -->|failed check: forced referral| F
     I -.->|operational failure| H
     E -.->|operational failure| H
     R -.->|operational failure| H
@@ -73,7 +73,7 @@ flowchart TD
 ```
 
 **Routing.** Two kinds of escalation, routed differently:
-- **Business escalations** (blocking validation issues, no record in a required source, guardrail conflicts) are conditional edges on case data. Referral triggers found during intake (`RT_APPLICATION_INCONSISTENCY`) and enrichment (`RT_RECORDS_DISCREPANCY`), and uncertainty found during risk scoring, are recorded and the case continues, so recommendation and the guardrail record them and every complete case passes through all four agents.
+- **Business escalations** (blocking validation issues, no record in a required source) are conditional edges on case data. Referral triggers found during intake (`RT_APPLICATION_INCONSISTENCY`) and enrichment (`RT_RECORDS_DISCREPANCY`), and uncertainty found during risk scoring, are recorded and the case continues, so recommendation and the guardrail record them and every complete case passes through all four agents. A proposal that fails a guardrail check is not escalated: it becomes a referral that lists each failed check (policy `guardrail`).
 - **Operational failures** (timeouts and invalid output after retries) are handled by each LLM node's error handler, which returns `Command(update={"failure": ...}, goto="escalate")`. Errors that shouldn't escalate (authentication, configuration, programming bugs) are re-raised, so they surface as technical failures and are never recorded as underwriting referrals (Section 8).
 
 **State decision: a shared case record with explicit typed handoffs.**
@@ -288,12 +288,12 @@ The lab asks for two things: the choice (shared state or message passing) with i
 
 The lab names the functions: `intake_agent`, `enrichment_agent`, `risk_scoring_agent` and `recommendation_agent`. Each makes an LLM call for its reasoning step and is tested with a hardcoded, known input before anything is connected.
 
-- [ ] Pydantic contracts, data providers, policy loader. (Error types, the model adapter factory and its fakes exist since Phase 0.)
+- [x] Pydantic contracts, data providers, policy loader. (Error types, the model adapter factory and its fakes exist since Phase 0.)
 - [x] `intake_agent`: required-field and type checks (APP-004: missing fields are blocking issues); description consistency check with quote verification (APP-002: no findings, plus a business summary); an uncaptured exposure raises `RT_APPLICATION_INCONSISTENCY`; invalid output.
 - [x] `enrichment_agent`: property and claims lookups by `business_id`, source availability, claim count and verified historical differences. The enrichment prompt asks for evidence about conditions at the time of loss.
 - [x] `risk_scoring_agent`: knockouts, all six risk factors, `FIRE-OTHER` classification with quote verification, unclassified claim gives a 10/20 score range, boundary values.
 - [x] `recommendation_agent`: decision precedence, reason codes, information requests and memo. Cover a 30–35 referral with missing sprinkler status and a 65–75 denial with an unresolved loss.
-- [ ] One test file per agent (`tests/unit/test_intake_agent.py` and so on), each with a hardcoded input and the expected business result from `DOMAIN.md` Section 7. Fake model responses in CI; one live-model run per agent (marked `llm`), since fakes don't show the LLM reasons well.
+- [x] One test file per agent (`tests/unit/test_intake_agent.py` and so on), each with a hardcoded input and the expected business result from `DOMAIN.md` Section 7. Fake model responses in CI; one live-model run per agent (marked `llm`), since fakes don't show the LLM reasons well.
 - [ ] Screenshot each agent's passing test output into `report/screenshots/`.
 
 **Exit gate:** four agents callable and tested without LangGraph, Langfuse or network in unit tests.
@@ -306,13 +306,13 @@ The lab names the functions: `intake_agent`, `enrichment_agent`, `risk_scoring_a
 
 Follow the lab's order: connect two agents, add tracing, confirm a clear trace, then add the remaining agents one at a time.
 
-- [ ] `StateGraph(CaseState)` with the intake and enrichment nodes, the intake business-routing edge and the shared error handler; confirm enrichment receives what it needs.
-- [ ] Async SQLite checkpointing with `thread_id = {case_id}:{run_id}`; test readback.
+- [x] `StateGraph(CaseState)` with the intake and enrichment nodes, the intake business-routing edge and the shared error handler; confirm enrichment receives what it needs.
+- [x] Async SQLite checkpointing with `thread_id = {case_id}:{run_id}`; test readback.
 - [ ] Tracing for every agent: what it received, what it produced, duration and token usage. JSONL attempt records written in `finally`, outside graph state; Langfuse callback plus an explicit observation per agent with its business input and output; flush before the CLI exits.
-- [ ] Confirm the two-agent trace is clear before adding more.
-- [ ] Add `risk_scoring_agent`; confirm the handoff and its trace. Then `recommendation_agent`; confirm again.
-- [ ] Business routing: blocking intake issues and missing required evidence go to `escalate`; referral triggers and `requires_referral` continue through recommendation and the guardrail.
-- [ ] Guardrail with normal business-referral behavior.
+- [x] Confirm the two-agent trace is clear before adding more.
+- [x] Add `risk_scoring_agent`; confirm the handoff and its trace. Then `recommendation_agent`; confirm again (2026-12-03: APP-001 to APP-003 live through all four agents give approve 0, refer 55, deny 75, one Langfuse trace each).
+- [x] Business routing: blocking intake issues and missing required evidence go to `escalate`; referral triggers and `requires_referral` continue through recommendation and the guardrail.
+- [x] Guardrail with normal business-referral behavior: a failed check forces a referral that lists what failed, never an escalation (2026-12-03: APP-001 to APP-003 live end with approve, refer, deny and no findings; APP-004 escalates after intake).
 - [ ] `process_application(...)` and CLI: run a case by ID with a new `run_id`, write the result JSON, and print a readable trace: one panel per agent with received, produced, duration and tokens.
 - [ ] Happy-path, missing-prerequisite, guardrail, case isolation and checkpoint recovery tests (Section 9).
 - [ ] Run APP-001 to APP-003 against the live model and check against expectations (0 approve, 55 refer, 75 deny); run APP-004 and confirm it escalates after intake. Screenshot each CLI trace into `report/screenshots/`.
@@ -378,9 +378,11 @@ One JSONL record per agent attempt, plus a run-level summary. Monotonic clocks f
 | `case_id`, `run_id`, `thread_id`, `trace_id`, `stage`, `attempt` | Correlation; `attempt` from `runtime.execution_info.node_attempt` |
 | `started_at`, `ended_at`, `duration_ms`, `status` | Timing and outcome: `success`, `error` or `cancelled` |
 | `input`, `output` | Business data in and out; null output on failure |
-| `model`, `prompt_version`, `input_tokens`, `output_tokens` | Provider usage and the prompt used |
+| `prompt_version`, `usage` | The prompt used, and one `ModelUsage` (model, input and output tokens, cache counts) per model call. An empty list means no call reported usage: the stage made none, or its call was cancelled (cost unknown, not zero) |
 | `error_type`, `error_message`, `retryable` | Failure diagnosis |
-| `cost_usd`, `cost_status` | Calculated cost; `measured`, `estimated` or `unknown` |
+| (cost) | Not stored per record: `cost_report.py` prices each `usage` entry by its model, so prices live in one place, and labels each cost `measured`, `estimated` or `unknown` |
+
+**Langfuse.** One trace per run: `Tracer.trace_run` opens a root observation named after the case, each agent attempt is an `agent` observation with its business input and output, and Langfuse's LangChain handler, attached to the chat model in the model factory, adds the model call as a `generation` with its tokens underneath. Attaching the handler to the model, not to the graph's run config, keeps LangGraph's and LangChain's internal steps out of the trace; `should_export_span=is_langfuse_span` drops the Anthropic SDK's duplicate OpenTelemetry span.
 
 Write each record in a `finally` block: a node timeout cancels the coroutine with `asyncio.CancelledError`, which `except Exception` does not catch. Reaching the `finally` block isn't enough; the status must be classified explicitly. Catch `asyncio.CancelledError` separately, set `status="cancelled"`, and re-raise it. LangGraph then raises `NodeTimeoutError`, which the error handler records as the failure type. Unreported usage is unknown, not zero.
 
