@@ -226,8 +226,8 @@
     "Otherwise: the band of the score."
   ],
   "memo_contract": {
-    "headline": "One sentence that names the decision. Code checks that it names this case's decision (approve, refer or deny) and no other.",
-    "points": "A list of {text, codes}. Each point cites at least one reason recorded for this case. Eligible citations are fired rules, knockouts, referral triggers and applicable uncertainty reasons. In a range-driven referral, the memo names the facts to verify. Code rejects an empty citation list, an unrecorded code or omission of a recorded uncertainty reason and the recommendation agent retries.",
+    "headline": "Written by code: the decision, then the model's one-sentence summary (\"Refer: <summary>\"). Code rejects a summary that names any decision (approve, refer or deny), so the headline can't contradict the decision.",
+    "points": "A list of {text, codes}. Each point cites at least one reason recorded for this case. Eligible citations are fired rules, knockouts, referral triggers and applicable uncertainty reasons. In a range-driven referral, the memo names the facts to verify: each recorded uncertainty reason needs a point that cites its code and names its record or claim (source_id). Code rejects an empty citation list, an unrecorded code or an uncertainty reason without such a point, and the recommendation agent retries.",
     "clean_approve": "If nothing fired, points is empty.",
     "limit": "Code verifies what each point cites, not whether its sentence is true. This is acceptable because the decision, reason codes and information requests are all produced by code."
   },
