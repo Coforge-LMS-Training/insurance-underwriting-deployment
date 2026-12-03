@@ -1,13 +1,16 @@
 """Attempt records written as the graph runs: what each agent received and produced, and how."""
 
 import json
+from collections.abc import Mapping
 from datetime import UTC
+from typing import Any
 from uuid import uuid4
 
 import pytest
 from langfuse import Langfuse
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.trace import SpanContext
 
 from tests.fakes import BilledFailure
 from tests.integration.cases import (
@@ -250,24 +253,45 @@ async def _traced(langfuse, scripted=None) -> tuple[list[AttemptRecord], list[Re
     client, exporter = langfuse
     attempts: list[AttemptRecord] = []
     tracer = Tracer(write=attempts.append, langfuse=client)
-    with tracer.trace_run("APP-002", "run-1"):
-        await build_graph(retry_policy=FAST_RETRY, node_timeout_s=5).ainvoke(
+    with tracer.trace_run("APP-002", "run-1", input=RAW_APPLICATION) as traced_run:
+        final = await build_graph(retry_policy=FAST_RETRY, node_timeout_s=5).ainvoke(
             state(), config(), context=dependencies(scripted, tracer=tracer)
         )
+        traced_run.output = final.get("risk_assessment")
     client.flush()
     return attempts, list(exporter.get_finished_spans())
 
 
+def _attributes(span: ReadableSpan) -> Mapping[str, Any]:
+    # OpenTelemetry types attributes as optional; every Langfuse span sets them.
+    return span.attributes or {}
+
+
+def _span_id(context: SpanContext | None) -> int | None:
+    return context.span_id if context else None
+
+
+def _trace_id(span: ReadableSpan) -> str:
+    context = span.get_span_context()
+    assert context is not None, "a finished span always has a context"
+    return format(context.trace_id, "032x")
+
+
 def _agents(spans: list[ReadableSpan]) -> list[ReadableSpan]:
-    return [s for s in spans if s.attributes["langfuse.observation.type"] == "agent"]
+    return [s for s in spans if _attributes(s)["langfuse.observation.type"] == "agent"]
 
 
 def _root(spans: list[ReadableSpan]) -> ReadableSpan:
     return next(s for s in spans if s.parent is None)
 
 
-def _attribute(span: ReadableSpan, name: str) -> dict:
-    return json.loads(span.attributes[f"langfuse.observation.{name}"])
+def _attribute(span: ReadableSpan, name: str) -> Any:
+    # Langfuse writes input, output and metadata values as JSON strings.
+    return json.loads(_attributes(span)[f"langfuse.observation.{name}"])
+
+
+def _metadata(spans: list[ReadableSpan], name: str) -> list[Any]:
+    return [_attribute(s, f"metadata.{name}") for s in spans]
 
 
 async def test_langfuse_each_attempt_is_an_agent_observation(langfuse):
@@ -279,7 +303,9 @@ async def test_langfuse_each_attempt_is_an_agent_observation(langfuse):
 async def test_langfuse_agent_observations_belong_to_the_run(langfuse):
     _, spans = await _traced(langfuse)
 
-    assert {s.parent.span_id for s in _agents(spans)} == {_root(spans).context.span_id}
+    assert {_span_id(s.parent) for s in _agents(spans)} == {
+        _span_id(_root(spans).get_span_context())
+    }
 
 
 async def test_langfuse_run_observation_is_named_after_the_case(langfuse):
@@ -288,10 +314,23 @@ async def test_langfuse_run_observation_is_named_after_the_case(langfuse):
     assert _root(spans).name == "APP-002"
 
 
+async def test_langfuse_run_observation_input_is_the_raw_application(langfuse):
+    # The trace's own input, the first thing shown when the trace is opened.
+    _, spans = await _traced(langfuse)
+
+    assert _attribute(_root(spans), "input")["business_id"] == "BUS-002"
+
+
+async def test_langfuse_run_observation_output_is_the_run_result(langfuse):
+    _, spans = await _traced(langfuse)
+
+    assert _attribute(_root(spans), "output")["score_min"] == 55
+
+
 async def test_langfuse_records_carry_the_run_trace_id(langfuse):
     attempts, spans = await _traced(langfuse)
 
-    assert {a.trace_id for a in attempts} == {format(_root(spans).context.trace_id, "032x")}
+    assert {a.trace_id for a in attempts} == {_trace_id(_root(spans))}
 
 
 async def test_langfuse_agent_observation_holds_what_the_agent_received(langfuse):
@@ -313,18 +352,45 @@ async def test_langfuse_failed_attempt_observation_is_an_error(langfuse):
     failed = _agents(spans)[0]
 
     assert (
-        failed.attributes["langfuse.observation.level"],
-        failed.attributes["langfuse.observation.status_message"],
+        _attributes(failed)["langfuse.observation.level"],
+        _attributes(failed)["langfuse.observation.status_message"],
     ) == ("ERROR", "StructuredOutputError: bad output")
+
+
+async def test_langfuse_retried_stage_observations_are_numbered_by_attempt(langfuse):
+    # A retried stage shows twice in the trace; the attempt number tells the rows apart.
+    _, spans = await _traced(langfuse, model(BAD_OUTPUT, *FULL_RUN))
+
+    assert _metadata(_agents(spans), "attempt") == [1, 2, 1, 1]
+
+
+async def test_langfuse_agent_observation_names_its_prompt_version(langfuse):
+    _, spans = await _traced(langfuse)
+
+    assert _metadata(_agents(spans), "prompt_version") == [
+        "intake_v1",
+        "enrichment_v2",
+        "risk_scoring_v1",
+    ]
 
 
 async def test_trace_run_without_langfuse_still_records_attempts():
     attempts: list[AttemptRecord] = []
     tracer = Tracer(write=attempts.append)
 
-    with tracer.trace_run("APP-002", "run-1"):
+    with tracer.trace_run("APP-002", "run-1", input=RAW_APPLICATION):
         await build_graph(retry_policy=FAST_RETRY, node_timeout_s=5).ainvoke(
             state(), config(), context=dependencies(tracer=tracer)
         )
 
     assert [a.stage for a in attempts] == ["intake", "enrichment", "risk_scoring"]
+
+
+def test_trace_run_without_langfuse_keeps_the_run_output():
+    # The caller sets the output whether or not Langfuse is configured.
+    tracer = Tracer(write=lambda _: None)
+
+    with tracer.trace_run("APP-002", "run-1", input=RAW_APPLICATION) as traced_run:
+        traced_run.output = {"score_min": 55}
+
+    assert traced_run.output == {"score_min": 55}

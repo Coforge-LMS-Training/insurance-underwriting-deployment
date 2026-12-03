@@ -1,9 +1,10 @@
 """APP-002 inputs and a graph runner shared by the integration tests."""
 
+from langchain_core.runnables import RunnableConfig
 from pydantic import BaseModel
 
 from tests.fakes import BilledFailure, ScriptedAdapter
-from underwriting.graph import Dependencies, build_graph
+from underwriting.graph import CaseState, Dependencies, build_graph
 from underwriting.observability import AttemptRecord, Tracer
 from underwriting.policy import load_policy
 from underwriting.providers import ExternalRecords
@@ -75,7 +76,7 @@ def model(*outcomes: BaseModel | Exception | BilledFailure, delay_s: float = 0) 
     return ScriptedAdapter("opus", list(outcomes), delay_s=delay_s)
 
 
-def state(raw_application: dict = RAW_APPLICATION) -> dict:
+def state(raw_application: dict = RAW_APPLICATION) -> CaseState:
     return {
         "case_id": "APP-002",
         "run_id": "run-1",
@@ -84,7 +85,7 @@ def state(raw_application: dict = RAW_APPLICATION) -> dict:
     }
 
 
-def config(run_id: str = "run-1") -> dict:
+def config(run_id: str = "run-1") -> RunnableConfig:
     return {"configurable": {"thread_id": f"APP-002:{run_id}"}}
 
 

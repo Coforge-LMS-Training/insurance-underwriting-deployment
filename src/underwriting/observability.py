@@ -72,6 +72,13 @@ class Attempt:
         self.usage.append(usage)
 
 
+@dataclass
+class Run:
+    """What a traced run reports when it ends: its result."""
+
+    output: Any = None
+
+
 @dataclass(frozen=True)
 class Tracer:
     """Records every agent attempt; with a Langfuse client, also as a Langfuse observation."""
@@ -80,15 +87,21 @@ class Tracer:
     langfuse: Langfuse | None = None
 
     @contextmanager
-    def trace_run(self, case_id: str, run_id: str) -> Generator[None]:
-        """One Langfuse trace per run, so every attempt in it lands in the same trace."""
+    def trace_run(self, case_id: str, run_id: str, *, input: Any) -> Generator[Run]:
+        """One Langfuse trace per run, so every attempt in it lands in the same trace.
+
+        The run's input and the output the caller sets are the trace's own input and output,
+        the first thing shown when the trace is opened.
+        """
+        run = Run()
         if self.langfuse is None:
-            yield
+            yield run
             return
         with self.langfuse.start_as_current_observation(
-            name=case_id, as_type="chain", metadata={"run_id": run_id}
-        ):
-            yield
+            name=case_id, as_type="chain", input=_data(input), metadata={"run_id": run_id}
+        ) as span:
+            yield run
+            span.update(output=_data(run.output))
 
     @asynccontextmanager
     async def attempt(
@@ -109,7 +122,13 @@ class Tracer:
         status: Literal["success", "error", "cancelled"] = "error"
         error: Exception | None = None
         observation = (
-            self.langfuse.start_as_current_observation(name=stage, as_type="agent", input=received)
+            self.langfuse.start_as_current_observation(
+                name=stage,
+                as_type="agent",
+                input=received,
+                # A retried stage appears once per attempt; these tell the rows apart.
+                metadata={"attempt": execution.node_attempt, "prompt_version": prompt_version},
+            )
             if self.langfuse
             else nullcontext()
         )
