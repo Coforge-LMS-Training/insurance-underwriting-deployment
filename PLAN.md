@@ -289,7 +289,7 @@ The lab asks for two things: the choice (shared state or message passing) with i
 The lab names the functions: `intake_agent`, `enrichment_agent`, `risk_scoring_agent` and `recommendation_agent`. Each makes an LLM call for its reasoning step and is tested with a hardcoded, known input before anything is connected.
 
 - [ ] Pydantic contracts, data providers, policy loader. (Error types, the model adapter factory and its fakes exist since Phase 0.)
-- [ ] `intake_agent`: required-field and type checks (APP-004: missing fields are blocking issues); description consistency check with quote verification (APP-002: no findings, plus a business summary); an uncaptured exposure raises `RT_APPLICATION_INCONSISTENCY`; invalid output.
+- [x] `intake_agent`: required-field and type checks (APP-004: missing fields are blocking issues); description consistency check with quote verification (APP-002: no findings, plus a business summary); an uncaptured exposure raises `RT_APPLICATION_INCONSISTENCY`; invalid output.
 - [ ] `enrichment_agent`: property records and claims history lookups by `business_id`, provenance, missing required source, claim count in the lookback vs `prior_claims_last_3_years`, claim description contradicting the application (quote verified) raises `RT_RECORDS_DISCREPANCY`.
 - [ ] `risk_scoring_agent`: knockouts, all six risk factors, `FIRE-OTHER` classification with quote verification, unclassified claim gives a 10/20 score range, boundary values.
 - [ ] `recommendation_agent`: decision precedence, reason codes, information requests, memo.
