@@ -7,7 +7,7 @@ an unsupported policy fails before any case is processed.
 
 from collections.abc import Callable
 from pathlib import Path
-from typing import Self
+from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
@@ -67,23 +67,198 @@ class FindingCategories(_PolicyModel):
     enrichment: FindingStage
 
 
+class ProgramEligibility(_PolicyModel):
+    eligible_classes: list[str]
+    max_locations: int
+    max_annual_revenue_usd: int
+
+
+# Knockouts and rules are typed by id: each id the code implements has its own model, so a
+# policy with an id the code doesn't know fails to load instead of being skipped.
+
+
+class EligibilityKnockout(_PolicyModel):
+    id: Literal["KO_PROGRAM_ELIGIBILITY"]
+
+
+class AlcoholKnockout(_PolicyModel):
+    id: Literal["KO_ALCOHOL_OVER_50"]
+    greater_than: int
+
+
+class SuppressionKnockout(_PolicyModel):
+    id: Literal["KO_NO_FIRE_SUPPRESSION"]
+    equals: bool
+
+
+Knockout = Annotated[
+    EligibilityKnockout | AlcoholKnockout | SuppressionKnockout, Field(discriminator="id")
+]
+
+
+class Tier(_PolicyModel):
+    min_inclusive: int
+    max_exclusive: int | None = None
+    max_inclusive: int | None = None
+    points: int
+
+    def contains(self, value: int) -> bool:
+        if value < self.min_inclusive:
+            return False
+        if self.max_exclusive is not None:
+            return value < self.max_exclusive
+        return self.max_inclusive is None or value <= self.max_inclusive
+
+
+class LiquorShareRule(_PolicyModel):
+    id: Literal["LIQUOR_SHARE"]
+    tiers: list[Tier]
+
+
+class SolidFuelRule(_PolicyModel):
+    id: Literal["SOLID_FUEL_COOKING"]
+    points: int
+
+
+class HoodMaintenanceRule(_PolicyModel):
+    id: Literal["HOOD_MAINTENANCE"]
+    required_interval_months: dict[str, int]
+    points: int
+
+
+class NewVentureRule(_PolicyModel):
+    id: Literal["NEW_VENTURE"]
+    less_than: int
+    points: int
+
+
+class PropertyProtectionRule(_PolicyModel):
+    id: Literal["PROPERTY_PROTECTION"]
+    protection_class_at_least: int
+    points: int
+
+
+class PriorLossesRule(_PolicyModel):
+    id: Literal["PRIOR_LOSSES"]
+    cooking_fire_cause_code: str
+    cause_codes_requiring_classification: list[str | None]
+    points_each: dict[str, int]
+
+
+Rule = Annotated[
+    LiquorShareRule
+    | SolidFuelRule
+    | HoodMaintenanceRule
+    | NewVentureRule
+    | PropertyProtectionRule
+    | PriorLossesRule,
+    Field(discriminator="id"),
+]
+RULE_TYPES = (
+    LiquorShareRule,
+    SolidFuelRule,
+    HoodMaintenanceRule,
+    NewVentureRule,
+    PropertyProtectionRule,
+    PriorLossesRule,
+)
+KNOCKOUT_TYPES = (EligibilityKnockout, AlcoholKnockout, SuppressionKnockout)
+
+
+class DecisionBand(_PolicyModel):
+    decision: Literal["approve", "refer", "deny"]
+    min_inclusive: int
+    max_inclusive: int
+
+
 class Policy(_PolicyModel):
     policy_id: str
     policy_version: str
+    program_eligibility: ProgramEligibility
     required_inputs: RequiredInputs
     loss_lookback_years: int = Field(gt=0)
+    knockouts: list[Knockout]
     finding_categories: FindingCategories
+    rules: list[Rule]
+    score_cap: int = Field(gt=0)
+    decision_bands: list[DecisionBand]
+    uncertainty_reasons: dict[str, dict[str, str]]
+
+    def rule[R: BaseModel](self, kind: type[R]) -> R:
+        """The policy's rule of type `kind`; the validator guarantees there is exactly one."""
+        return next(rule for rule in self.rules if isinstance(rule, kind))
+
+    def band(self, score: int) -> str:
+        """The decision band a score falls in; the validator guarantees one exists."""
+        return next(
+            band.decision
+            for band in self.decision_bands
+            if band.min_inclusive <= score <= band.max_inclusive
+        )
 
     @model_validator(mode="after")
     def _supported_by_code(self) -> Self:
         if self.required_inputs.application_required_fields != list(Application.model_fields):
             raise ValueError("application_required_fields differ from the Application form")
+        
         if sorted(self.required_inputs.required_sources) != sorted(SUPPORTED_SOURCES):
             raise ValueError(f"required_sources must be exactly {list(SUPPORTED_SOURCES)}")
+        
         stages = (self.finding_categories.intake, self.finding_categories.enrichment)
+        
         for category in (category for stage in stages for category in stage.categories):
             _check_category(category)
+        # Code evaluates every rule and knockout, so each one it implements must be present.
+        _require_each_once("rules", self.rules, RULE_TYPES)
+        _require_each_once("knockouts", self.knockouts, KNOCKOUT_TYPES)
+        _check_bands(self.decision_bands, self.score_cap)
+        # The keys the scoring code reads; a misspelled or missing key fails here.
+        _require_keys(
+            "HOOD_MAINTENANCE.required_interval_months",
+            self.rule(HoodMaintenanceRule).required_interval_months,
+            {"solid_fuel_cooking", "high_volume_cooking", "default"},
+        )
+        _require_keys(
+            "PRIOR_LOSSES.points_each",
+            self.rule(PriorLossesRule).points_each,
+            {"cooking_fire", "other_claim"},
+        )
+        _require_keys(
+            "uncertainty_reasons", self.uncertainty_reasons, {"PROPERTY_PROTECTION", "PRIOR_LOSSES"}
+        )
+        _require_keys(
+            "uncertainty_reasons.PROPERTY_PROTECTION",
+            self.uncertainty_reasons["PROPERTY_PROTECTION"],
+            {"sprinklered", "protection_class"},
+        )
+        _require_keys(
+            "uncertainty_reasons.PRIOR_LOSSES",
+            self.uncertainty_reasons["PRIOR_LOSSES"],
+            {"unclassified_claim"},
+        )
         return self
+
+
+def _require_keys(name: str, mapping: dict, keys: set[str]) -> None:
+    if set(mapping) != keys:
+        raise ValueError(f"{name} must have exactly the keys {sorted(keys)}")
+
+
+def _require_each_once(section: str, items: list, types: tuple[type, ...]) -> None:
+    for kind in types:
+        if sum(isinstance(item, kind) for item in items) != 1:
+            raise ValueError(f"{section} must contain {kind.__name__} exactly once")
+
+
+def _check_bands(bands: list[DecisionBand], score_cap: int) -> None:
+    """The bands must cover every score from 0 to score_cap, without gaps or overlaps."""
+    expected_start = 0
+    for band in sorted(bands, key=lambda band: band.min_inclusive):
+        if band.min_inclusive != expected_start or band.max_inclusive < band.min_inclusive:
+            raise ValueError("decision_bands must cover 0 to score_cap without gaps")
+        expected_start = band.max_inclusive + 1
+    if expected_start != score_cap + 1:
+        raise ValueError("decision_bands must end at score_cap")
 
 
 def _check_category(category: FindingCategory) -> None:

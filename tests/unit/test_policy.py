@@ -6,9 +6,9 @@ import pytest
 from underwriting.policy import DEFAULT_POLICY_PATH, load_policy
 from underwriting.resilience import ConfigurationError
 
-REQUIRED_FIELDS = json.loads(DEFAULT_POLICY_PATH.read_text())["required_inputs"][
-    "application_required_fields"
-]
+RAW_POLICY = json.loads(DEFAULT_POLICY_PATH.read_text())
+REQUIRED_FIELDS = RAW_POLICY["required_inputs"]["application_required_fields"]
+RULE_INDEX = {rule["id"]: index for index, rule in enumerate(RAW_POLICY["rules"])}
 
 
 def test_load_policy_default_path_reads_policy_v1():
@@ -58,6 +58,18 @@ def _policy_file(tmp_path: Path, keys: tuple, value: object) -> Path:
         ),
         (("required_inputs", "required_sources"), ["property_records"]),
         (("loss_lookback_years",), 0),
+        (("rules",), RAW_POLICY["rules"][:-1]),
+        (("rules",), [*RAW_POLICY["rules"], {"id": "LATE_HOURS", "description": "x"}]),
+        (("knockouts",), [*RAW_POLICY["knockouts"], {"id": "KO_HOURS", "description": "x"}]),
+        (
+            ("rules", RULE_INDEX["HOOD_MAINTENANCE"], "required_interval_months"),
+            {"solid_fuel_cookng": 1, "high_volume_cooking": 3, "default": 6},
+        ),
+        (("rules", RULE_INDEX["PRIOR_LOSSES"], "points_each"), {"cooking_fire": 20}),
+        (
+            ("uncertainty_reasons", "PROPERTY_PROTECTION"),
+            {"sprinklered": "UNC_SPRINKLER_STATUS"},
+        ),
         (
             ("finding_categories", "intake", "categories", 0, "allowed_fields"),
             ["solid_fuel_cookin", "high_volume_cooking"],
@@ -84,6 +96,12 @@ def _policy_file(tmp_path: Path, keys: tuple, value: object) -> Path:
         "unsupported_required_source",
         "required_source_left_out",
         "zero_year_lookback",
+        "rule_left_out",
+        "rule_without_code",
+        "knockout_without_code",
+        "hood_interval_key_misspelled",
+        "loss_points_key_missing",
+        "uncertainty_reason_missing",
         "allowed_field_not_on_application_form",
         "allowed_field_not_a_yes_no_answer",
         "field_comparison_on_category_without_field",

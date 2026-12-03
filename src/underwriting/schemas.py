@@ -173,3 +173,54 @@ class EnrichmentData(_Contract):
     findings: list[ClaimFinding]
     discarded_findings: list[DiscardedFinding]
     referral_triggers: list[str]
+
+
+class ClaimClassification(_Contract):
+    """The scoring LLM's answer for one claim: was it a cooking fire? None means it can't tell."""
+
+    claim_id: str
+    cooking_fire: bool | None
+    quote: str | None
+
+
+class ScoringReasoning(_Contract):
+    """The risk-scoring LLM's structured output."""
+
+    classifications: list[ClaimClassification]
+    explanation: Text
+
+
+class DiscardedClassification(_Contract):
+    classification: ClaimClassification
+    reason: str
+
+
+class RuleResult(_Contract):
+    """Points for one policy rule. They differ only when an input to the rule is unknown."""
+
+    rule_id: str
+    points_min: int
+    points_max: int
+
+
+class UnknownInput(_Contract):
+    """An input code couldn't establish, with the uncertainty reason a referral would cite."""
+
+    rule_id: str
+    reason_code: str
+    # The property record_id or the claim_id the unknown belongs to.
+    source_id: str
+
+
+class RiskAssessment(_Contract):
+    """Every knockout and rule, evaluated by code. The explanation is the LLM's and advisory."""
+
+    knockouts: list[str]
+    rule_results: list[RuleResult]
+    classifications: list[ClaimClassification]
+    discarded_classifications: list[DiscardedClassification]
+    unknowns: list[UnknownInput]
+    score_min: int
+    score_max: int
+    requires_referral: bool
+    explanation: str
