@@ -138,14 +138,14 @@
       "categories": [
         {
           "id": "claim_contradicts_cooking_type",
-          "description": "A claim description implies a cooking type that contradicts an application field.",
+          "description": "The cooking equipment described at the time of loss differs from the cooking type on the current application. The underwriter needs to confirm when the equipment changed.",
           "fields": ["claim_id", "field", "implied_value", "quote"],
           "allowed_fields": ["solid_fuel_cooking", "high_volume_cooking"],
           "precondition": "application[field] != implied_value"
         },
         {
           "id": "claim_contradicts_fire_suppression",
-          "description": "A claim description indicates the kitchen had no hood suppression system.",
+          "description": "The kitchen lacked hood suppression at the time of loss and the applicant reports having it today. The underwriter needs to confirm the installation date and current protection.",
           "fields": ["claim_id", "quote"],
           "precondition": "application.fire_suppression_present == true"
         }
@@ -196,8 +196,10 @@
     },
     {
       "id": "PRIOR_LOSSES",
-      "description": "Each claim in the lookback period. Claims with cause code FIRE-COOKING are cooking fires. Claims with cause code FIRE-OTHER, and claims with no cause_code, are classified by the LLM, quoting the claim description; if the classification can't be established, the claim counts as other_claim in score_min and cooking_fire in score_max. All other claims are other_claim.",
+      "description": "Count each claim in the lookback period. The cooking_fire_cause_code establishes a cooking fire. A cause code in cause_codes_requiring_classification needs a classification supported by a verbatim quote from that claim. If the evidence is insufficient, use other_claim points for the minimum and cooking_fire points for the maximum. All other cause codes count as other_claim.",
       "source": "claims_history",
+      "cooking_fire_cause_code": "FIRE-COOKING",
+      "cause_codes_requiring_classification": ["FIRE-OTHER", null],
       "points_each": { "cooking_fire": 20, "other_claim": 10 }
     }
   ],
@@ -207,7 +209,16 @@
     { "decision": "refer", "min_inclusive": 31, "max_inclusive": 60 },
     { "decision": "deny", "min_inclusive": 61, "max_inclusive": 100 }
   ],
-  "unknown_handling": "An unknown input's lowest possible points go to score_min and its highest possible points go to score_max. Two inputs can be unknown: (1) PRIOR_LOSSES, a FIRE-OTHER claim or a claim with no cause_code that the LLM can't classify: 10 in score_min, 20 in score_max; (2) PROPERTY_PROTECTION, sprinklered or protection_class missing from the property record when the other value doesn't make the rule fire: 0 in score_min, 5 in score_max. If score_min and score_max fall in different bands, set requires_referral.",
+  "unknown_handling": "Use the possible points under each rule to compute score_min and score_max, then cap both totals at score_cap. If the endpoints fall in different decision bands, set requires_referral. When the resulting decision is refer, record the applicable uncertainty reasons for each unresolved input contributing to that range. Link property reasons to the property record and each unresolved loss to its claim_id. An uncertainty reason adds no points. A range within one band produces no uncertainty reason.",
+  "uncertainty_reasons": {
+    "PROPERTY_PROTECTION": {
+      "sprinklered": "UNC_SPRINKLER_STATUS",
+      "protection_class": "UNC_PROTECTION_CLASS"
+    },
+    "PRIOR_LOSSES": {
+      "unclassified_claim": "UNC_CLAIM_CAUSE"
+    }
+  },
   "decision_precedence": [
     "Any knockout: deny.",
     "score_min in the deny band: deny.",
@@ -215,8 +226,8 @@
     "Otherwise: the band of the score."
   ],
   "memo_contract": {
-    "headline": "One sentence that names the decision. Code checks that it names this case's decision (approve, refer or deny) and no other.",
-    "points": "A list of {text, codes}. codes must be non-empty, and every code must be a rule, knockout or referral trigger that fired for this case. Otherwise validation fails and the recommendation agent retries.",
+    "headline": "Written by code: the decision, then the model's one-sentence summary (\"Refer: <summary>\"). Code rejects a summary that names any decision (approve, refer or deny), so the headline can't contradict the decision.",
+    "points": "A list of {text, codes}. Each point cites at least one reason recorded for this case. Eligible citations are fired rules, knockouts, referral triggers and applicable uncertainty reasons. In a range-driven referral, the memo names the facts to verify: each recorded uncertainty reason needs a point that cites its code and names its record or claim (source_id). Code rejects an empty citation list, an unrecorded code or an uncertainty reason without such a point, and the recommendation agent retries.",
     "clean_approve": "If nothing fired, points is empty.",
     "limit": "Code verifies what each point cites, not whether its sentence is true. This is acceptable because the decision, reason codes and information requests are all produced by code."
   },
@@ -228,6 +239,9 @@
     "PROPERTY_PROTECTION": "Describe the building's fire protection and any planned sprinkler installation.",
     "PRIOR_LOSSES": "Describe the cause of each claim and the corrective actions taken.",
     "RT_APPLICATION_INCONSISTENCY": "Clarify the operations described in the application that don't match the answers given.",
-    "RT_RECORDS_DISCREPANCY": "Explain the claims or records that differ from the application."
+    "RT_RECORDS_DISCREPANCY": "For an undeclared loss, reconcile the loss history with the reported count. For a difference in equipment or suppression, confirm the current installation and when it changed.",
+    "UNC_SPRINKLER_STATUS": "Confirm whether the building is sprinklered.",
+    "UNC_PROTECTION_CLASS": "Provide the building's Public Protection Classification.",
+    "UNC_CLAIM_CAUSE": "For claim {claim_id}, provide the loss report or incident details establishing whether the loss involved a cooking fire."
   }
 }

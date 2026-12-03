@@ -1,0 +1,167 @@
+"""Recommendation agent: code decides; the LLM writes the underwriter memo, which code checks."""
+
+import json
+import re
+from pathlib import Path
+
+from underwriting.models import ModelAdapter, Prompt, UsageSink
+from underwriting.policy import Policy
+from underwriting.resilience import StructuredOutputError
+from underwriting.schemas import (
+    EnrichmentData,
+    InformationRequest,
+    Memo,
+    ProposedRecommendation,
+    RiskAssessment,
+    UnknownInput,
+    ValidatedApplication,
+)
+
+PROMPT_PATH = Path(__file__).resolve().parents[1] / "prompts" / "recommendation_v1.md"
+# Word forms that name a decision ("Refer", "referred", "referral", ...). The memo summary
+# may use none of them: code writes the decision into the headline.
+DECISION_WORDS = {
+    "approve": re.compile(r"\bapprov(e|es|ed|al)\b", re.IGNORECASE),
+    "refer": re.compile(r"\brefer(s|red|ral|ring)?\b", re.IGNORECASE),
+    "deny": re.compile(r"\b(deny|denies|denied|denial)\b", re.IGNORECASE),
+}
+
+
+async def recommendation_agent(
+    validated: ValidatedApplication,
+    enrichment: EnrichmentData,
+    assessment: RiskAssessment,
+    *,
+    policy: Policy,
+    model: ModelAdapter,
+    record_usage: UsageSink,
+) -> ProposedRecommendation:
+    """Apply decision precedence, list the reasons and requests, and have the model explain them.
+
+    The decision, headline label, reason codes and information requests come from code. The
+    memo must cite only recorded reasons and name each unresolved record, or
+    StructuredOutputError is raised so the pipeline can retry. Model errors propagate in the
+    same way.
+    """
+    if not enrichment.records_complete:
+        # A routing bug, not a business outcome: missing records escalate after enrichment.
+        raise ValueError("recommendation needs both records; this case should have escalated")
+    triggers = list(dict.fromkeys([*validated.referral_triggers, *enrichment.referral_triggers]))
+    decision = _decide(assessment, triggers, policy)
+    # Uncertainty is a reason only when it is what makes the case a referral.
+    uncertainty = (
+        assessment.unknowns if decision == "refer" and assessment.requires_referral else []
+    )
+    # Stable sort: rules with equal points keep their policy order.
+    fired = sorted(
+        (r for r in assessment.rule_results if r.points_min > 0), key=lambda r: -r.points_min
+    )
+    reason_codes = [
+        *assessment.knockouts,
+        *triggers,
+        *(r.rule_id for r in fired),
+        *dict.fromkeys(u.reason_code for u in uncertainty),
+    ]
+    requests = _requests(reason_codes, uncertainty, policy) if decision == "refer" else []
+
+    prompt = Prompt(
+        system=PROMPT_PATH.read_text(encoding="utf-8"),
+        user=_user_prompt(validated, enrichment, assessment, decision, reason_codes, uncertainty),
+    )
+    memo = await model.generate(Memo, prompt, record_usage=record_usage)
+    problem = _memo_problem(memo, reason_codes, uncertainty)
+    if problem:
+        raise StructuredOutputError(f"memo breaks the memo contract: {problem}")
+
+    return ProposedRecommendation(
+        decision=decision,
+        headline=f"{decision.capitalize()}: {memo.summary}",
+        reason_codes=reason_codes,
+        uncertainty_reasons=uncertainty,
+        information_requests=requests,
+        memo=memo,
+    )
+
+
+def _decide(assessment: RiskAssessment, triggers: list[str], policy: Policy) -> str:
+    """Policy decision_precedence, in order."""
+    if assessment.knockouts or policy.band(assessment.score_min) == "deny":
+        return "deny"
+    if triggers or assessment.requires_referral:
+        return "refer"
+    return policy.band(assessment.score_min)
+
+
+def _requests(
+    reason_codes: list[str], uncertainty: list[UnknownInput], policy: Policy
+) -> list[InformationRequest]:
+    """One request per reason, then one per unknown input, naming the record it is about."""
+    uncertainty_codes = {u.reason_code for u in uncertainty}
+    requests = [
+        InformationRequest(code=code, request=policy.information_requests[code])
+        for code in reason_codes
+        if code not in uncertainty_codes
+    ]
+    requests += [
+        InformationRequest(
+            code=u.reason_code,
+            request=policy.information_requests[u.reason_code].replace("{claim_id}", u.source_id),
+            source_id=u.source_id,
+        )
+        for u in uncertainty
+    ]
+    return requests
+
+
+def _memo_problem(
+    memo: Memo, reason_codes: list[str], uncertainty: list[UnknownInput]
+) -> str | None:
+    if any(words.search(memo.summary) for words in DECISION_WORDS.values()):
+        return "the summary names a decision; code writes the decision into the headline"
+    if not reason_codes and memo.points:
+        return "a clean approval has no points"
+    for point in memo.points:
+        if not point.codes:
+            return "a point cites no reason code"
+        unrecorded = set(point.codes) - set(reason_codes)
+        if unrecorded:
+            return f"a point cites unrecorded codes {sorted(unrecorded)}"
+    # Each unknown input needs a point that cites its code and names its record or claim:
+    # two unresolved claims share one code, so the code alone can't show both were covered.
+    omitted = [
+        f"{u.reason_code} for {u.source_id}"
+        for u in uncertainty
+        if not any(u.reason_code in p.codes and u.source_id in p.text for p in memo.points)
+    ]
+    if omitted:
+        return f"the memo omits uncertainty reasons {omitted}"
+    return None
+
+
+def _user_prompt(
+    validated: ValidatedApplication,
+    enrichment: EnrichmentData,
+    assessment: RiskAssessment,
+    decision: str,
+    reason_codes: list[str],
+    uncertainty: list[UnknownInput],
+) -> str:
+    # One JSON object: JSON escaping keeps applicant and record text inside its own strings.
+    application = validated.application
+    data = {
+        "decision": decision,
+        "reason_codes": reason_codes,
+        "business_summary": validated.business_summary,
+        "application_fields": application.model_dump(mode="json", exclude={"business_description"}),
+        "score_range": [assessment.score_min, assessment.score_max],
+        "rule_points": {r.rule_id: [r.points_min, r.points_max] for r in assessment.rule_results},
+        "knockouts": assessment.knockouts,
+        "findings": [
+            finding.model_dump(mode="json")
+            for finding in [*validated.findings, *enrichment.findings]
+        ],
+        "uncertainty_reasons": [u.model_dump(mode="json") for u in uncertainty],
+        "score_explanation": assessment.explanation,
+        "score_explanation_source": assessment.explanation_source,
+    }
+    return json.dumps(data, indent=2, ensure_ascii=False)

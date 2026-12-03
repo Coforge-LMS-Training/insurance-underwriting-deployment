@@ -4,6 +4,8 @@ from underwriting.config import Settings
 from underwriting.resilience import ConfigurationError
 
 CREDENTIALS = {"ANTHROPIC_FOUNDRY_API_KEY": "key", "ANTHROPIC_FOUNDRY_RESOURCE": "resource"}
+SENTINEL_KEY = "sk-SENTINEL-0123456789"
+SENTINEL_CREDENTIALS = CREDENTIALS | {"ANTHROPIC_FOUNDRY_API_KEY": SENTINEL_KEY}
 
 
 @pytest.fixture
@@ -77,3 +79,24 @@ def test_settings_credentials_missing_or_ambiguous_raise_configuration_error(env
 
     with pytest.raises(ConfigurationError):
         settings.require_foundry_credentials()
+
+
+# The API key must never appear in errors or representations, which may reach logs and
+# traces; it is unwrapped only where the SDK client is built.
+
+
+def test_settings_invalid_configuration_error_hides_api_key():
+    env = SENTINEL_CREDENTIALS | {"UNDERWRITING_REQUEST_TIMEOUT_S": "90"}
+
+    with pytest.raises(ConfigurationError) as caught:
+        Settings.from_env(env)
+
+    assert SENTINEL_KEY[:4] not in str(caught.value)
+
+
+def test_settings_repr_hides_api_key():
+    assert SENTINEL_KEY not in repr(Settings.from_env(SENTINEL_CREDENTIALS))
+
+
+def test_settings_require_api_key_returns_the_key():
+    assert Settings.from_env(SENTINEL_CREDENTIALS).require_api_key() == SENTINEL_KEY

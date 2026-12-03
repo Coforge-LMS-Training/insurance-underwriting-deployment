@@ -76,10 +76,10 @@ Every field is required (`policy_v1.json`, `application_required_fields`). A mis
 | Agent | Receives | LLM reasoning step | Code | Produces |
 |---|---|---|---|---|
 | **Intake** | Application JSON | Read the business description and report findings, only in the intake's closed categories, each with a verbatim quote. Write a short business summary. | Validate the application against its schema; check required fields; verify each finding (below) and decide whether it raises `RT_APPLICATION_INCONSISTENCY` | `ValidatedApplication`, business summary, verified findings |
-| **Enrichment** | `ValidatedApplication` | Read the claim descriptions and report findings, only in the enrichment's closed categories, each with the claim ID and a verbatim quote | Look up property records and claims history by `business_id`; count claims in the lookback period and compare with `prior_claims_last_3_years`; verify each finding and decide whether it raises `RT_RECORDS_DISCREPANCY` | `EnrichmentData` with records and verified findings |
+| **Enrichment** | The validated `Application` from intake | Quote the named claim when cooking equipment or suppression at the time of loss differs from today's declaration | Look up both records by `business_id`, compare the lookback count with the declared count, and verify each finding | `EnrichmentData` with records and verified findings |
 | **Risk scoring** | Application + enrichment + policy | Classify claims with the generic cause code `FIRE-OTHER` as cooking-related or not, quoting the claim description; explain what drives the score | Knockouts; the six rules; quote verification; score range | `RiskAssessment` |
-| **Recommendation** | Application + enrichment + assessment + policy | Write the underwriter memo as a headline plus cited points | Decision precedence; reason codes; information requests from the policy; validate the memo against the memo contract | `ProposedRecommendation` |
-| **Guardrail** (code) | Proposed recommendation + assessment | — | The decision matches the policy; every reason code maps to a rule, knockout or trigger that fired; every memo point cites only codes that fired | Final recommendation or escalation |
+| **Recommendation** | Application + enrichment + assessment + policy | Write the underwriter memo: a one-sentence summary plus cited points | Decision precedence; reason codes; information requests from the policy; write the headline from the decision; validate the memo against the memo contract | `ProposedRecommendation` |
+| **Guardrail** (code) | Proposed recommendation + assessment | — | Check the decision against policy precedence and each memo citation against the case's recorded reason codes, including applicable uncertainty reasons | Final recommendation or escalation |
 
 ### Findings: the LLM reports, code decides
 
@@ -102,22 +102,28 @@ A finding that passes all four raises the stage's trigger: `RT_APPLICATION_INCON
 | Enrichment | `claim_contradicts_cooking_type` | "grease fire on the charbroiler" (`field: high_volume_cooking`, `implied_value: true`) | `high_volume_cooking` is false |
 | Enrichment | `claim_contradicts_fire_suppression` | "no suppression system was installed over the fryer" | `fire_suppression_present` is true |
 
+A historical difference prompts a request to confirm the equipment or installation date. For example, a claim describing an unprotected fryer in 2024 and an application declaring hood suppression in 2026 can both be accurate.
+
 ### The underwriter memo
 
 The memo has a fixed structure (`policy_v1.json`, `memo_contract`), so the guardrail can check it:
-- `headline`: one sentence that names the decision. Code checks that it names this case's decision and no other.
-- `points`: each point has `text` and `codes`. `codes` must be non-empty, and every code must be a rule, knockout or referral trigger that fired for this case. Otherwise validation fails and the recommendation agent retries.
+- `headline`: written by code as the decision followed by the model's one-sentence `summary` ("Refer: …"). Code rejects a summary that names any decision, so the headline can't contradict the decision.
+- `points`: each point cites at least one reason code from the case. These can be fired rules, knockouts, referral triggers or recorded uncertainty reasons. A range-driven referral must cover every uncertainty reason that code recorded with a point that cites its code and names its record or claim (two unresolved claims need both claim IDs). The memo names the fact to verify, and code supplies the policy's information request.
 - If nothing fired (a clean approve), `points` is empty.
+
+The model returns the summary and points:
 
 ```json
 {
-  "headline": "Refer: the risk is concentrated in a wood-fired oven whose exhaust is cleaned every six months instead of monthly, with a related duct fire in 2025.",
+  "summary": "The risk is concentrated in a wood-fired oven whose exhaust is cleaned every six months instead of monthly, with a related duct fire in 2025.",
   "points": [
     { "text": "The hood is cleaned every 6 months; solid-fuel cooking requires monthly cleaning.", "codes": ["HOOD_MAINTENANCE", "SOLID_FUEL_COOKING"] },
     { "text": "The building has no automatic sprinklers.", "codes": ["PROPERTY_PROTECTION"] }
   ]
 }
 ```
+
+Code then writes the headline: "Refer: The risk is concentrated in a wood-fired oven …".
 
 **The limit:** code verifies what each point cites, not whether its sentence is true. That's acceptable because the decision, the reason codes and the information requests are all produced by code; the memo only explains them.
 
@@ -130,13 +136,15 @@ The memo has a fixed structure (`policy_v1.json`, `memo_contract`), so the guard
 
 Both are required. If either has no record for the `business_id`, the case is escalated after enrichment with `ESC_MISSING_RECORDS`. A record that exists but is missing a field doesn't escalate the case: the affected rule is scored as unknown (Section 6).
 
+Each claim must have a `claim_id`, unique within its history, and a `date_of_loss`: without them a claim can't be cited or placed in the lookback period, so a history that breaks this is invalid data, not an unknown. Any other claim field may be missing. A claim with no description still counts as a loss; with nothing to quote, a `FIRE-OTHER` claim without a description stays unclassified (10 points in `score_min`, 20 in `score_max`).
+
 ## 6. Underwriting policy v1 (summary)
 
 **Knockouts (deny):** outside the program (ineligible class, more than one location, revenue above $5M); alcohol sales above 50%; no hood fire-suppression system (every in-scope applicant does commercial cooking).
 
 **Referral triggers (refer):** a verified intake finding in one of the closed categories (`RT_APPLICATION_INCONSISTENCY`); a verified enrichment finding, or more claims in the records than declared (`RT_RECORDS_DISCREPANCY`). See Section 4.
 
-**Six risk factors** (claims look back 3 years from `submitted_on`):
+**Six risk factors** (claims look back 3 years from `submitted_on`, up to and including that date; a claim dated after it isn't counted):
 
 | Factor | Points | Source |
 |---|---:|---|
@@ -153,7 +161,7 @@ Both are required. If either has no record for the `business_id`, the case is es
 - **Prior losses:** a claim with cause code `FIRE-OTHER`, or with no cause code, is classified by the LLM with a quote. If it can't be classified, it counts 10 points in `score_min` and 20 in `score_max`.
 - **Property protection:** if `sprinklered` or `protection_class` is missing and the other value doesn't already make the rule fire, the rule counts 0 in `score_min` and 5 in `score_max`.
 
-If the two ends of the range fall in different bands, the case is referred.
+If the capped endpoints fall in different bands, set `requires_referral` and apply decision precedence. For example, 30 confirmed points, PPC 3 and unknown sprinkler status give 30–35. With no knockout, refer and cite `UNC_SPRINKLER_STATUS` with the property record. Ask whether the building is sprinklered. Weak protection has not been established. For an unresolved loss that widens a range across bands, cite `UNC_CLAIM_CAUSE` and ask about the specific claim ID. A 65–75 range is already wholly in the deny band.
 
 **Escalations** (`escalation_reasons`): these cases stop before a decision. They never reach the recommendation agent or the guardrail; the escalate node (code) records the code with final status "escalated for human review". Business and operational escalations are never mixed.
 
@@ -222,8 +230,8 @@ Score range 55–55, entirely in the refer band. If the LLM couldn't classify th
 
 **Information requests** (from the policy, for the factors that fired): hood cleaning records for the last 12 months; the cause of the claim and corrective actions; the solid-fuel appliance and exhaust arrangement; the food vs alcohol sales breakdown; fire protection and sprinkler plans.
 
-**LLM memo** (headline plus cited points):
-- **Headline:** Refer: the risk is concentrated in a wood-fired oven whose exhaust is cleaned every six months instead of monthly, with a related duct fire in 2025.
+**Memo** (code's headline from the decision and the LLM's summary, then the LLM's cited points):
+- **Headline:** Refer: The risk is concentrated in a wood-fired oven whose exhaust is cleaned every six months instead of monthly, with a related duct fire in 2025.
 - A fire in August 2025 started in the exhaust duct serving the wood-burning oven; $18,400 paid, closed 9 days. `PRIOR_LOSSES`, `SOLID_FUEL_COOKING`
 - The hood is cleaned every 6 months; solid-fuel cooking requires monthly cleaning. `HOOD_MAINTENANCE`, `SOLID_FUEL_COOKING`
 - Alcohol is 22% of sales. `LIQUOR_SHARE`
