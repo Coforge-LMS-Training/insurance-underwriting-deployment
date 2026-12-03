@@ -135,6 +135,48 @@ async def test_graph_escalated_case_gets_no_recommendation(raw_application, reco
     assert final.get("proposed_recommendation") is None
 
 
+# Guardrail: the proposal becomes final, or a referral if it breaks the policy
+
+
+async def test_graph_guardrail_finalizes_a_consistent_proposal():
+    final = await run()
+
+    assert final["final_recommendation"].decision == "refer"
+
+
+async def test_graph_guardrail_finds_nothing_in_a_consistent_proposal():
+    final = await run()
+
+    assert final["final_recommendation"].guardrail_findings == []
+
+
+async def test_graph_finalized_case_has_status_decided():
+    final = await run()
+
+    assert final["status"] == "decided"
+
+
+@pytest.mark.parametrize(
+    "raw_application, records, scripted",
+    [
+        ({**RAW_APPLICATION, "locations": None}, RECORDS, model()),
+        (RAW_APPLICATION, NO_CLAIMS_HISTORY, model(INTAKE_OK)),
+        (
+            RAW_APPLICATION,
+            RECORDS,
+            model(INTAKE_OK, ENRICHMENT_OK, SCORING_OK, *[BAD_OUTPUT] * 3),
+        ),
+    ],
+    ids=["incomplete_application", "missing_records", "recommendation_failure"],
+)
+async def test_graph_escalated_case_gets_no_final_recommendation(
+    raw_application, records, scripted
+):
+    final = await run(scripted, raw_application=raw_application, records=records)
+
+    assert final.get("final_recommendation") is None
+
+
 # Business routing
 
 
@@ -246,7 +288,10 @@ async def test_graph_rejected_request_is_not_retried():
 # Checkpoints
 
 
-@pytest.mark.parametrize("field", ["enrichment_data", "risk_assessment", "proposed_recommendation"])
+@pytest.mark.parametrize(
+    "field",
+    ["enrichment_data", "risk_assessment", "proposed_recommendation", "final_recommendation"],
+)
 async def test_graph_checkpoint_reads_back_typed_agent_output(tmp_path, field):
     async with open_checkpointer(tmp_path / "checkpoints.sqlite") as checkpointer:
         graph = build_graph(retry_policy=FAST_RETRY, node_timeout_s=5, checkpointer=checkpointer)
