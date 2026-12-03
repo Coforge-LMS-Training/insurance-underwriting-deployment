@@ -1,17 +1,20 @@
-"""The LangGraph pipeline with fakes: intake-enrichment handoff, routing, failures, checkpoints."""
+"""The LangGraph pipeline with fakes: agent handoffs, routing, failures, checkpoints."""
 
 import pytest
 from pydantic import BaseModel
 
 from tests.integration.cases import (
     BAD_OUTPUT,
+    COOKING_FIRE,
     DUCT_FIRE,
     ENRICHMENT_OK,
     FAST_RETRY,
+    FULL_RUN,
     INTAKE_OK,
     NO_CLAIMS_HISTORY,
     RAW_APPLICATION,
     RECORDS,
+    SCORING_OK,
     config,
     dependencies,
     model,
@@ -37,12 +40,40 @@ async def test_graph_enrichment_receives_the_validated_application():
     assert final["enrichment_data"].claims_in_lookback == [DUCT_FIRE]
 
 
-async def test_graph_valid_application_calls_intake_then_enrichment():
-    scripted = model(INTAKE_OK, ENRICHMENT_OK)
+async def test_graph_valid_application_calls_each_agent_once():
+    scripted = model(*FULL_RUN)
 
     await run(scripted)
 
-    assert len(scripted.prompts) == 2
+    assert len(scripted.prompts) == 3
+
+
+# Handoff: enrichment -> risk scoring
+
+
+async def test_graph_complete_records_reach_risk_scoring():
+    # APP-002: liquor 5, solid fuel 10, hood 15, no sprinklers 5, a cooking fire 20.
+    final = await run()
+
+    assert (final["risk_assessment"].score_min, final["risk_assessment"].score_max) == (55, 55)
+
+
+async def test_graph_risk_scoring_classifies_the_claim_enrichment_found():
+    final = await run()
+
+    assert final["risk_assessment"].classifications == [COOKING_FIRE]
+
+
+async def test_graph_missing_record_skips_risk_scoring():
+    final = await run(model(INTAKE_OK), records=NO_CLAIMS_HISTORY)
+
+    assert final.get("risk_assessment") is None
+
+
+async def test_graph_transient_risk_scoring_failure_recovers():
+    final = await run(model(INTAKE_OK, ENRICHMENT_OK, BAD_OUTPUT, SCORING_OK))
+
+    assert final["risk_assessment"].score_min == 55
 
 
 # Business routing
@@ -89,7 +120,7 @@ async def test_graph_business_escalation_sets_status_escalated(raw_application, 
     ids=["invalid_output", "model_unavailable"],
 )
 async def test_graph_transient_intake_failure_recovers(error):
-    final = await run(model(error, INTAKE_OK, ENRICHMENT_OK))
+    final = await run(model(error, *FULL_RUN))
 
     assert final["enrichment_data"].missing_sources == []
 
@@ -99,8 +130,9 @@ async def test_graph_transient_intake_failure_recovers(error):
     [
         ((BAD_OUTPUT, BAD_OUTPUT, BAD_OUTPUT), "intake"),
         ((INTAKE_OK, BAD_OUTPUT, BAD_OUTPUT, BAD_OUTPUT), "enrichment"),
+        ((INTAKE_OK, ENRICHMENT_OK, BAD_OUTPUT, BAD_OUTPUT, BAD_OUTPUT), "risk_scoring"),
     ],
-    ids=["intake", "enrichment"],
+    ids=["intake", "enrichment", "risk_scoring"],
 )
 async def test_graph_persistent_failure_records_the_failed_stage(outcomes, stage):
     final = await run(model(*outcomes))
@@ -154,7 +186,8 @@ async def test_graph_rejected_request_is_not_retried():
 # Checkpoints
 
 
-async def test_graph_checkpoint_reads_back_typed_enrichment_data(tmp_path):
+@pytest.mark.parametrize("field", ["enrichment_data", "risk_assessment"])
+async def test_graph_checkpoint_reads_back_typed_agent_output(tmp_path, field):
     async with open_checkpointer(tmp_path / "checkpoints.sqlite") as checkpointer:
         graph = build_graph(retry_policy=FAST_RETRY, node_timeout_s=5, checkpointer=checkpointer)
         final = await graph.ainvoke(
@@ -164,7 +197,7 @@ async def test_graph_checkpoint_reads_back_typed_enrichment_data(tmp_path):
         )
         snapshot = await graph.aget_state(config())
 
-    assert snapshot.values["enrichment_data"] == final["enrichment_data"]
+    assert snapshot.values[field] == final[field]
 
 
 class _Unlisted(BaseModel):

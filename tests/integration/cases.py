@@ -10,10 +10,12 @@ from underwriting.providers import ExternalRecords
 from underwriting.resilience import StructuredOutputError, build_retry_policy
 from underwriting.schemas import (
     Claim,
+    ClaimClassification,
     ClaimsHistory,
     EnrichmentReasoning,
     IntakeReasoning,
     PropertyRecord,
+    ScoringReasoning,
 )
 
 POLICY = load_policy()
@@ -57,6 +59,15 @@ INTAKE_OK = IntakeReasoning(
     business_summary="Italian restaurant with a wood-fired oven.", findings=[]
 )
 ENRICHMENT_OK = EnrichmentReasoning(findings=[])
+COOKING_FIRE = ClaimClassification(
+    claim_id="CLM-002-01", cooking_fire=True, quote="exhaust duct serving the wood-burning oven"
+)
+SCORING_OK = ScoringReasoning(
+    classifications=[COOKING_FIRE],
+    explanation="Solid-fuel cooking, infrequent hood cleaning and a duct fire drive the score.",
+)
+# The model's answers for a run through every agent in the graph, in call order.
+FULL_RUN = (INTAKE_OK, ENRICHMENT_OK, SCORING_OK)
 BAD_OUTPUT = StructuredOutputError("bad output")
 
 
@@ -88,7 +99,7 @@ def dependencies(
     sink = attempts if attempts is not None else []
     return Dependencies(
         policy=POLICY,
-        model=scripted or model(INTAKE_OK, ENRICHMENT_OK),
+        model=scripted or model(*FULL_RUN),
         records=records,
         tracer=tracer or Tracer(write=sink.append),
     )

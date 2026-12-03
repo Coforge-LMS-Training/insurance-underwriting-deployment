@@ -12,8 +12,8 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from tests.fakes import BilledFailure
 from tests.integration.cases import (
     BAD_OUTPUT,
-    ENRICHMENT_OK,
     FAST_RETRY,
+    FULL_RUN,
     INTAKE_OK,
     RAW_APPLICATION,
     config,
@@ -47,7 +47,7 @@ def _stage(attempts: list[AttemptRecord], stage: str) -> list[AttemptRecord]:
 async def test_tracing_records_one_attempt_per_agent_in_order():
     attempts = await _attempts()
 
-    assert [a.stage for a in attempts] == ["intake", "enrichment"]
+    assert [a.stage for a in attempts] == ["intake", "enrichment", "risk_scoring"]
 
 
 async def test_tracing_record_identifies_case_run_and_thread():
@@ -86,6 +86,25 @@ async def test_tracing_enrichment_record_holds_what_enrichment_produced():
     assert enrichment.output["claims_in_lookback"][0]["claim_id"] == "CLM-002-01"
 
 
+async def test_tracing_risk_scoring_record_receives_what_enrichment_produced():
+    # The trace confirms the handoff: what enrichment returned is what risk scoring got.
+    attempts = await _attempts()
+
+    assert attempts[2].input["enrichment_data"] == attempts[1].output
+
+
+async def test_tracing_risk_scoring_record_receives_the_validated_application():
+    attempts = await _attempts()
+
+    assert attempts[2].input["application"] == attempts[1].input
+
+
+async def test_tracing_risk_scoring_record_holds_the_score():
+    attempts = await _attempts()
+
+    assert (attempts[2].output["score_min"], attempts[2].output["score_max"]) == (55, 55)
+
+
 async def test_tracing_record_holds_model_usage():
     intake = (await _attempts())[0]
 
@@ -98,6 +117,7 @@ async def test_tracing_record_names_each_agents_prompt():
     assert {a.stage: a.prompt_version for a in attempts} == {
         "intake": "intake_v1",
         "enrichment": "enrichment_v2",
+        "risk_scoring": "risk_scoring_v1",
     }
 
 
@@ -108,7 +128,7 @@ async def test_tracing_successful_attempts_have_status_success():
 
 
 async def test_tracing_record_measures_duration():
-    attempts = await _attempts(model(INTAKE_OK, ENRICHMENT_OK, delay_s=0.05))
+    attempts = await _attempts(model(*FULL_RUN, delay_s=0.05))
 
     assert attempts[0].duration_ms >= 50
 
@@ -135,7 +155,7 @@ async def test_tracing_escalated_case_records_only_the_agents_that_ran():
 
 
 async def test_tracing_failed_attempt_is_recorded_before_the_retry():
-    attempts = await _attempts(model(BAD_OUTPUT, INTAKE_OK, ENRICHMENT_OK))
+    attempts = await _attempts(model(BAD_OUTPUT, *FULL_RUN))
 
     assert [(a.attempt, a.status) for a in _stage(attempts, "intake")] == [
         (1, "error"),
@@ -144,7 +164,7 @@ async def test_tracing_failed_attempt_is_recorded_before_the_retry():
 
 
 async def test_tracing_failed_attempt_records_the_error():
-    attempts = await _attempts(model(BAD_OUTPUT, INTAKE_OK, ENRICHMENT_OK))
+    attempts = await _attempts(model(BAD_OUTPUT, *FULL_RUN))
 
     assert (attempts[0].error_type, attempts[0].error_message, attempts[0].retryable) == (
         "StructuredOutputError",
@@ -154,14 +174,14 @@ async def test_tracing_failed_attempt_records_the_error():
 
 
 async def test_tracing_failed_attempt_has_no_output():
-    attempts = await _attempts(model(BAD_OUTPUT, INTAKE_OK, ENRICHMENT_OK))
+    attempts = await _attempts(model(BAD_OUTPUT, *FULL_RUN))
 
     assert attempts[0].output is None
 
 
 async def test_tracing_billed_failure_keeps_its_usage():
     # An invalid response is still billed, so its usage must be counted.
-    attempts = await _attempts(model(BilledFailure(BAD_OUTPUT), INTAKE_OK, ENRICHMENT_OK))
+    attempts = await _attempts(model(BilledFailure(BAD_OUTPUT), *FULL_RUN))
 
     assert attempts[0].usage == [USAGE]
 
@@ -251,9 +271,9 @@ def _attribute(span: ReadableSpan, name: str) -> dict:
 
 
 async def test_langfuse_each_attempt_is_an_agent_observation(langfuse):
-    _, spans = await _traced(langfuse, model(BAD_OUTPUT, INTAKE_OK, ENRICHMENT_OK))
+    _, spans = await _traced(langfuse, model(BAD_OUTPUT, *FULL_RUN))
 
-    assert [s.name for s in _agents(spans)] == ["intake", "intake", "enrichment"]
+    assert [s.name for s in _agents(spans)] == ["intake", "intake", "enrichment", "risk_scoring"]
 
 
 async def test_langfuse_agent_observations_belong_to_the_run(langfuse):
@@ -289,7 +309,7 @@ async def test_langfuse_agent_observation_holds_what_the_agent_produced(langfuse
 
 
 async def test_langfuse_failed_attempt_observation_is_an_error(langfuse):
-    _, spans = await _traced(langfuse, model(BAD_OUTPUT, INTAKE_OK, ENRICHMENT_OK))
+    _, spans = await _traced(langfuse, model(BAD_OUTPUT, *FULL_RUN))
     failed = _agents(spans)[0]
 
     assert (
@@ -307,4 +327,4 @@ async def test_trace_run_without_langfuse_still_records_attempts():
             state(), config(), context=dependencies(tracer=tracer)
         )
 
-    assert [a.stage for a in attempts] == ["intake", "enrichment"]
+    assert [a.stage for a in attempts] == ["intake", "enrichment", "risk_scoring"]

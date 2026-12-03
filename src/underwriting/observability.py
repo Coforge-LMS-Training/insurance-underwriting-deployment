@@ -159,5 +159,10 @@ class Tracer:
 
 
 def _data(value: Any) -> Any:
-    """Business data as JSON-ready values, so records hold what the agent saw, not objects."""
+    """Business data as JSON-ready values, so records hold what the agent saw, not objects.
+
+    An agent that receives several inputs is traced with a dict of them, one entry each.
+    """
+    if isinstance(value, dict):
+        return {key: _data(item) for key, item in value.items()}
     return value.model_dump(mode="json") if isinstance(value, BaseModel) else value

@@ -20,7 +20,7 @@ from langgraph.types import Command, RetryPolicy
 from pydantic import BaseModel
 
 from underwriting import schemas
-from underwriting.agents import enrichment, intake
+from underwriting.agents import enrichment, intake, risk_scoring
 from underwriting.models import ModelAdapter
 from underwriting.observability import Tracer
 from underwriting.policy import Policy
@@ -28,6 +28,7 @@ from underwriting.providers import RecordsProvider
 from underwriting.resilience import build_retry_policy, is_retryable
 from underwriting.schemas import (
     EnrichmentData,
+    RiskAssessment,
     StageFailure,
     ValidatedApplication,
     ValidationIssue,
@@ -58,6 +59,7 @@ class CaseState(TypedDict, total=False):
     validated_application: ValidatedApplication | None
     validation_issues: list[ValidationIssue]
     enrichment_data: EnrichmentData | None
+    risk_assessment: RiskAssessment | None
     status: Literal["escalated"]
     failure: StageFailure | None
     escalation_reason: str | None
@@ -119,6 +121,31 @@ async def enrichment_node(state: CaseState, runtime: Runtime[Dependencies]) -> C
     return {"enrichment_data": data}
 
 
+async def risk_scoring_node(state: CaseState, runtime: Runtime[Dependencies]) -> CaseUpdate:
+    validated, enrichment_data = state.get("validated_application"), state.get("enrichment_data")
+    if validated is None or enrichment_data is None:
+        raise ValueError(
+            "risk scoring needs the application and its records; routing should prevent this"
+        )
+    deps = runtime.context
+    async with deps.tracer.attempt(
+        "risk_scoring",
+        state,
+        runtime.execution_info,
+        input={"application": validated.application, "enrichment_data": enrichment_data},
+        prompt_version=risk_scoring.PROMPT_VERSION,
+    ) as attempt:
+        assessment = await risk_scoring.risk_scoring_agent(
+            validated.application,
+            enrichment_data,
+            policy=deps.policy,
+            model=deps.model,
+            record_usage=attempt.record_usage,
+        )
+        attempt.output = assessment
+    return {"risk_assessment": assessment}
+
+
 async def escalate(state: CaseState) -> CaseUpdate:
     """Record why the case goes to human review; escalated cases never get a decision."""
     return {"status": "escalated", "escalation_reason": _escalation_reason(state)}
@@ -154,9 +181,9 @@ def _after_intake(state: CaseState) -> Literal["enrichment", "escalate"]:
     return "escalate" if state.get("validation_issues") else "enrichment"
 
 
-def _after_enrichment(state: CaseState) -> str:
+def _after_enrichment(state: CaseState) -> Literal["risk_scoring", "escalate"]:
     enrichment = state.get("enrichment_data")
-    return "escalate" if enrichment is None or enrichment.missing_sources else END
+    return "escalate" if enrichment is None or enrichment.missing_sources else "risk_scoring"
 
 
 def build_graph(
@@ -173,11 +200,13 @@ def build_graph(
     }
     graph.add_node("intake", intake_node, **llm_stage)
     graph.add_node("enrichment", enrichment_node, **llm_stage)
+    graph.add_node("risk_scoring", risk_scoring_node, **llm_stage)
     graph.add_node("escalate", escalate)
 
     graph.add_edge(START, "intake")
     graph.add_conditional_edges("intake", _after_intake, ["enrichment", "escalate"])
-    graph.add_conditional_edges("enrichment", _after_enrichment, ["escalate", END])
+    graph.add_conditional_edges("enrichment", _after_enrichment, ["risk_scoring", "escalate"])
+    graph.add_edge("risk_scoring", END)
     graph.add_edge("escalate", END)
     return graph.compile(checkpointer=checkpointer)
 
