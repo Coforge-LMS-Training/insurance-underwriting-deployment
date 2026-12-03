@@ -19,7 +19,7 @@ from langgraph.runtime import Runtime
 from langgraph.types import Command, RetryPolicy
 from pydantic import BaseModel
 
-from underwriting import schemas
+from underwriting import guardrail, schemas
 from underwriting.agents import enrichment, intake, recommendation, risk_scoring
 from underwriting.models import ModelAdapter
 from underwriting.observability import Tracer
@@ -28,6 +28,7 @@ from underwriting.providers import RecordsProvider
 from underwriting.resilience import build_retry_policy, is_retryable
 from underwriting.schemas import (
     EnrichmentData,
+    FinalRecommendation,
     ProposedRecommendation,
     RiskAssessment,
     StageFailure,
@@ -62,7 +63,8 @@ class CaseState(TypedDict, total=False):
     enrichment_data: EnrichmentData | None
     risk_assessment: RiskAssessment | None
     proposed_recommendation: ProposedRecommendation | None
-    status: Literal["escalated"]
+    final_recommendation: FinalRecommendation | None
+    status: Literal["decided", "escalated"]
     failure: StageFailure | None
     escalation_reason: str | None
 
@@ -180,6 +182,27 @@ async def recommendation_node(state: CaseState, runtime: Runtime[Dependencies]) 
     return {"proposed_recommendation": proposed}
 
 
+async def guardrail_node(state: CaseState, runtime: Runtime[Dependencies]) -> CaseUpdate:
+    """Check the proposal and finalize the case; a failed check forces a referral, as data."""
+    proposed = state.get("proposed_recommendation")
+    validated = state.get("validated_application")
+    enrichment_data = state.get("enrichment_data")
+    assessment = state.get("risk_assessment")
+    if proposed is None or validated is None or enrichment_data is None or assessment is None:
+        raise ValueError(
+            "the guardrail needs the proposal and the case it was made for; "
+            "routing should prevent this"
+        )
+    final = guardrail.check_recommendation(
+        proposed,
+        validated=validated,
+        enrichment=enrichment_data,
+        assessment=assessment,
+        policy=runtime.context.policy,
+    )
+    return {"final_recommendation": final, "status": "decided"}
+
+
 async def escalate(state: CaseState) -> CaseUpdate:
     """Record why the case goes to human review; escalated cases never get a decision."""
     return {"status": "escalated", "escalation_reason": _escalation_reason(state)}
@@ -236,13 +259,16 @@ def build_graph(
     graph.add_node("enrichment", enrichment_node, **llm_stage)
     graph.add_node("risk_scoring", risk_scoring_node, **llm_stage)
     graph.add_node("recommendation", recommendation_node, **llm_stage)
+    # Code, not a model call: nothing to retry or time out.
+    graph.add_node("guardrail", guardrail_node)
     graph.add_node("escalate", escalate)
 
     graph.add_edge(START, "intake")
     graph.add_conditional_edges("intake", _after_intake, ["enrichment", "escalate"])
     graph.add_conditional_edges("enrichment", _after_enrichment, ["risk_scoring", "escalate"])
     graph.add_edge("risk_scoring", "recommendation")
-    graph.add_edge("recommendation", END)
+    graph.add_edge("recommendation", "guardrail")
+    graph.add_edge("guardrail", END)
     graph.add_edge("escalate", END)
     return graph.compile(checkpointer=checkpointer)
 

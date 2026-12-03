@@ -292,6 +292,25 @@ class ProposedRecommendation(_Contract):
     memo: Memo
 
 
+class GuardrailFinding(_Contract):
+    """One guardrail check the proposed recommendation failed."""
+
+    check: Literal["decision_precedence", "reason_codes", "memo_citations", "headline"]
+    detail: Text
+
+
+class FinalRecommendation(_Contract):
+    """The proposal as checked by the guardrail.
+
+    The decision is the proposed one when every check passes. Otherwise it is refer: an
+    underwriter decides, seeing the proposal and each failed check.
+    """
+
+    decision: Literal["approve", "refer", "deny"]
+    recommendation: ProposedRecommendation
+    guardrail_findings: list[GuardrailFinding]
+
+
 class StageFailure(_Contract):
     """An LLM stage that still failed after its retries; the case escalates (ESC_STAGE_FAILURE)."""
 

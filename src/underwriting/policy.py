@@ -12,7 +12,7 @@ from typing import Annotated, Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from underwriting.resilience import ConfigurationError
-from underwriting.schemas import Application, Finding
+from underwriting.schemas import Application, Finding, RiskAssessment
 
 DEFAULT_POLICY_PATH = Path(__file__).resolve().parents[2] / "data" / "policy_v1.json"
 
@@ -205,6 +205,14 @@ class Policy(_PolicyModel):
             for band in self.decision_bands
             if band.min_inclusive <= score <= band.max_inclusive
         )
+
+    def decide(self, assessment: RiskAssessment, triggers: list[str]) -> str:
+        """The decision_precedence, in order; the recommendation and the guardrail share it."""
+        if assessment.knockouts or self.band(assessment.score_min) == "deny":
+            return "deny"
+        if triggers or assessment.requires_referral:
+            return "refer"
+        return self.band(assessment.score_min)
 
     @model_validator(mode="after")
     def _supported_by_code(self) -> Self:

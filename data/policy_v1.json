@@ -231,6 +231,10 @@
     "clean_approve": "If nothing fired, points is empty.",
     "limit": "Code verifies what each point cites, not whether its sentence is true. This is acceptable because the decision, reason codes and information requests are all produced by code."
   },
+  "guardrail": {
+    "checks": "Code checks each proposed recommendation before it becomes final: the decision follows decision_precedence; every reason code and every memo citation is recorded for this case (eligible citations, as in memo_contract); the headline starts with the proposed decision.",
+    "forced_referral": "A proposal that fails any check is never final as proposed. The final decision is refer, so an underwriter decides, and the final recommendation keeps the proposal and lists each failed check. A forced referral is a business outcome, not an escalation."
+  },
   "information_requests": {
     "LIQUOR_SHARE": "Provide the most recent annual sales breakdown of food versus alcohol.",
     "SOLID_FUEL_COOKING": "Describe the solid-fuel appliances and their exhaust arrangement.",

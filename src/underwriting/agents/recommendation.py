@@ -48,7 +48,7 @@ async def recommendation_agent(
         # A routing bug, not a business outcome: missing records escalate after enrichment.
         raise ValueError("recommendation needs both records; this case should have escalated")
     triggers = list(dict.fromkeys([*validated.referral_triggers, *enrichment.referral_triggers]))
-    decision = _decide(assessment, triggers, policy)
+    decision = policy.decide(assessment, triggers)
     # Uncertainty is a reason only when it is what makes the case a referral.
     uncertainty = (
         assessment.unknowns if decision == "refer" and assessment.requires_referral else []
@@ -82,15 +82,6 @@ async def recommendation_agent(
         information_requests=requests,
         memo=memo,
     )
-
-
-def _decide(assessment: RiskAssessment, triggers: list[str], policy: Policy) -> str:
-    """Policy decision_precedence, in order."""
-    if assessment.knockouts or policy.band(assessment.score_min) == "deny":
-        return "deny"
-    if triggers or assessment.requires_referral:
-        return "refer"
-    return policy.band(assessment.score_min)
 
 
 def _requests(

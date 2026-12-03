@@ -62,8 +62,8 @@ flowchart TD
     E -->|required evidence missing| H
     R --> N[Recommendation agent]
     N --> G[Deterministic guardrail]
-    G -->|valid| F[Finalize]
-    G -->|conflict or material uncertainty| H
+    G -->|valid: proposed decision| F[Finalize]
+    G -->|failed check: forced referral| F
     I -.->|operational failure| H
     E -.->|operational failure| H
     R -.->|operational failure| H
@@ -73,7 +73,7 @@ flowchart TD
 ```
 
 **Routing.** Two kinds of escalation, routed differently:
-- **Business escalations** (blocking validation issues, no record in a required source, guardrail conflicts) are conditional edges on case data. Referral triggers found during intake (`RT_APPLICATION_INCONSISTENCY`) and enrichment (`RT_RECORDS_DISCREPANCY`), and uncertainty found during risk scoring, are recorded and the case continues, so recommendation and the guardrail record them and every complete case passes through all four agents.
+- **Business escalations** (blocking validation issues, no record in a required source) are conditional edges on case data. Referral triggers found during intake (`RT_APPLICATION_INCONSISTENCY`) and enrichment (`RT_RECORDS_DISCREPANCY`), and uncertainty found during risk scoring, are recorded and the case continues, so recommendation and the guardrail record them and every complete case passes through all four agents. A proposal that fails a guardrail check is not escalated: it becomes a referral that lists each failed check (policy `guardrail`).
 - **Operational failures** (timeouts and invalid output after retries) are handled by each LLM node's error handler, which returns `Command(update={"failure": ...}, goto="escalate")`. Errors that shouldn't escalate (authentication, configuration, programming bugs) are re-raised, so they surface as technical failures and are never recorded as underwriting referrals (Section 8).
 
 **State decision: a shared case record with explicit typed handoffs.**
@@ -311,8 +311,8 @@ Follow the lab's order: connect two agents, add tracing, confirm a clear trace, 
 - [ ] Tracing for every agent: what it received, what it produced, duration and token usage. JSONL attempt records written in `finally`, outside graph state; Langfuse callback plus an explicit observation per agent with its business input and output; flush before the CLI exits.
 - [x] Confirm the two-agent trace is clear before adding more.
 - [x] Add `risk_scoring_agent`; confirm the handoff and its trace. Then `recommendation_agent`; confirm again (2026-12-03: APP-001 to APP-003 live through all four agents give approve 0, refer 55, deny 75, one Langfuse trace each).
-- [ ] Business routing: blocking intake issues and missing required evidence go to `escalate`; referral triggers and `requires_referral` continue through recommendation and the guardrail.
-- [ ] Guardrail with normal business-referral behavior.
+- [x] Business routing: blocking intake issues and missing required evidence go to `escalate`; referral triggers and `requires_referral` continue through recommendation and the guardrail.
+- [x] Guardrail with normal business-referral behavior: a failed check forces a referral that lists what failed, never an escalation (2026-12-03: APP-001 to APP-003 live end with approve, refer, deny and no findings; APP-004 escalates after intake).
 - [ ] `process_application(...)` and CLI: run a case by ID with a new `run_id`, write the result JSON, and print a readable trace: one panel per agent with received, produced, duration and tokens.
 - [ ] Happy-path, missing-prerequisite, guardrail, case isolation and checkpoint recovery tests (Section 9).
 - [ ] Run APP-001 to APP-003 against the live model and check against expectations (0 approve, 55 refer, 75 deny); run APP-004 and confirm it escalates after intake. Screenshot each CLI trace into `report/screenshots/`.
