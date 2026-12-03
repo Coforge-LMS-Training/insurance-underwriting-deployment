@@ -1,0 +1,322 @@
+"""The Foundry adapter and the factory: real SDK and LangChain, fake endpoint."""
+
+from typing import NamedTuple
+
+import httpx2
+import pytest
+from langchain_core.callbacks import BaseCallbackHandler
+from langchain_core.runnables import RunnableLambda
+from pydantic import BaseModel
+
+from tests.fakes import ERROR_BODY, error_from, messages_response
+from underwriting.config import Settings
+from underwriting.models import ModelAdapter, ModelUsage, Prompt, build_model_adapter
+from underwriting.models.foundry import FoundryAdapter, build_foundry_adapter
+from underwriting.resilience import (
+    ModelRequestError,
+    ModelUnavailableError,
+    StructuredOutputError,
+    is_retryable,
+)
+
+
+class Answer(BaseModel):
+    answer: int
+
+
+PROMPT = Prompt(system="Answer arithmetic questions.", user="What is 2 + 2?")
+OTHER_ENDPOINT = "https://other.services.ai.azure.com/anthropic/"
+SETTINGS_ENDPOINT = "https://test-resource.services.ai.azure.com/anthropic/v1/messages"
+
+
+class _Call(NamedTuple):
+    result: Answer
+    usage: list[ModelUsage]
+
+
+class _FailedCall(NamedTuple):
+    error: Exception
+    requests: list[httpx2.Request]
+
+
+class _FallbackRun(NamedTuple):
+    result: Answer
+    requested_models: list[str]
+    usage: list[ModelUsage]
+
+
+class _RecordModelStarts(BaseCallbackHandler):
+    def __init__(self) -> None:
+        self.started = 0
+
+    def on_chat_model_start(self, serialized, messages, **kwargs) -> None:
+        self.started += 1
+
+
+def _opus(settings: Settings, client: httpx2.AsyncClient) -> FoundryAdapter:
+    return build_foundry_adapter(settings, "claude-opus-5", http_client=client)
+
+
+async def _generate(adapter: ModelAdapter) -> Answer:
+    return await adapter.generate(Answer, PROMPT, record_usage=lambda _: None)
+
+
+def _as_node(adapter: ModelAdapter) -> RunnableLambda:
+    async def node(_):
+        return await _generate(adapter)
+
+    return RunnableLambda(node)
+
+
+def _raising(error_type: type[httpx2.TransportError]) -> httpx2.AsyncClient:
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        raise error_type("simulated", request=request)
+
+    return httpx2.AsyncClient(transport=httpx2.MockTransport(handle))
+
+
+def _status(status: int, requests: list) -> httpx2.AsyncClient:
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        return httpx2.Response(status, json=ERROR_BODY)
+
+    return httpx2.AsyncClient(transport=httpx2.MockTransport(handle))
+
+
+def _recording_urls(urls: list) -> httpx2.AsyncClient:
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        urls.append(str(request.url))
+        return httpx2.Response(200, json=messages_response('{"answer": 4}'))
+
+    return httpx2.AsyncClient(transport=httpx2.MockTransport(handle))
+
+
+async def _failed_call(settings: Settings, status: int) -> _FailedCall:
+    requests = []
+    error = await error_from(_generate(_opus(settings, _status(status, requests))))
+    return _FailedCall(error, requests)
+
+
+# --- Foundry adapter: responses -------------------------------------------------------
+
+
+@pytest.fixture
+async def valid_call(settings, fake_foundry) -> _Call:
+    usage = []
+
+    result = await _opus(settings, fake_foundry.client()).generate(
+        Answer, PROMPT, record_usage=usage.append
+    )
+
+    return _Call(result, usage)
+
+
+async def test_foundry_adapter_valid_response_returns_parsed_answer(valid_call):
+    assert valid_call.result == Answer(answer=4)
+
+
+async def test_foundry_adapter_valid_response_records_usage(valid_call):
+    assert valid_call.usage == [ModelUsage(model="claude-opus-5", input_tokens=12, output_tokens=5)]
+
+
+@pytest.fixture
+def invalid_response_adapter(settings, fake_foundry) -> FoundryAdapter:
+    fake_foundry.body = messages_response("not json at all", input_tokens=20, output_tokens=7)
+    return _opus(settings, fake_foundry.client())
+
+
+async def test_foundry_adapter_invalid_response_raises_structured_output_error(
+    invalid_response_adapter,
+):
+    with pytest.raises(StructuredOutputError):
+        await _generate(invalid_response_adapter)
+
+
+async def test_foundry_adapter_invalid_response_records_usage_before_raising(
+    invalid_response_adapter,
+):
+    usage = []
+
+    await error_from(invalid_response_adapter.generate(Answer, PROMPT, record_usage=usage.append))
+
+    assert [(u.input_tokens, u.output_tokens) for u in usage] == [(20, 7)]
+
+
+async def test_foundry_adapter_refusal_raises_structured_output_error(settings, fake_foundry):
+    fake_foundry.body = messages_response("") | {"content": [], "stop_reason": "refusal"}
+    adapter = _opus(settings, fake_foundry.client())
+
+    with pytest.raises(StructuredOutputError, match="stop_reason=refusal"):
+        await _generate(adapter)
+
+
+# --- Foundry adapter: the request it sends ---------------------------------------------
+
+
+@pytest.fixture
+async def request_body(settings, fake_foundry) -> dict:
+    await _generate(_opus(settings, fake_foundry.client()))
+    return fake_foundry.requests[0]
+
+
+async def test_foundry_adapter_request_model_is_the_deployment_name(request_body):
+    assert request_body["model"] == "claude-opus-5"
+
+
+async def test_foundry_adapter_request_system_prompt_is_the_system_field(request_body):
+    assert request_body["system"] == "Answer arithmetic questions."
+
+
+async def test_foundry_adapter_request_messages_hold_only_the_user_prompt(request_body):
+    assert request_body["messages"] == [{"role": "user", "content": "What is 2 + 2?"}]
+
+
+async def test_foundry_adapter_request_effort_is_medium(request_body):
+    assert request_body["output_config"]["effort"] == "medium"
+
+
+async def test_foundry_adapter_request_output_format_is_json_schema(request_body):
+    assert request_body["output_config"]["format"]["type"] == "json_schema"
+
+
+async def test_foundry_adapter_request_has_no_forced_tool_choice(request_body):
+    # Claude Opus 5 thinks by default, and a forced tool call doesn't work with thinking.
+    assert "tool_choice" not in request_body
+
+
+async def test_foundry_adapter_request_has_no_sampling_parameters(request_body):
+    # Claude Opus 5 rejects sampling parameters.
+    assert not {"temperature", "top_p", "top_k"} & request_body.keys()
+
+
+async def test_foundry_adapter_env_base_url_set_uses_settings_endpoint(settings, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_FOUNDRY_BASE_URL", OTHER_ENDPOINT)
+    urls = []
+
+    await _generate(_opus(settings, _recording_urls(urls)))
+
+    assert urls == [SETTINGS_ENDPOINT]
+
+
+# --- Foundry adapter: provider errors --------------------------------------------------
+
+
+@pytest.fixture(
+    params=[429, 500, 503, 529],
+    ids=["429_rate_limited", "500_server_error", "503_unavailable", "529_overloaded"],
+)
+async def unavailable_call(request, settings) -> _FailedCall:
+    return await _failed_call(settings, request.param)
+
+
+async def test_foundry_adapter_unavailable_status_raises_model_unavailable_error(
+    unavailable_call,
+):
+    assert isinstance(unavailable_call.error, ModelUnavailableError)
+
+
+async def test_foundry_adapter_unavailable_status_error_is_retryable(unavailable_call):
+    assert is_retryable(unavailable_call.error)
+
+
+async def test_foundry_adapter_unavailable_status_sends_one_request(unavailable_call):
+    assert len(unavailable_call.requests) == 1, "the SDK must not retry on its own"
+
+
+@pytest.mark.parametrize(
+    "error_type", [httpx2.ReadTimeout, httpx2.ConnectError], ids=["read_timeout", "connect"]
+)
+async def test_foundry_adapter_transport_failure_raises_model_unavailable_error(
+    settings, error_type
+):
+    adapter = _opus(settings, _raising(error_type))
+
+    with pytest.raises(ModelUnavailableError):
+        await _generate(adapter)
+
+
+@pytest.fixture(
+    params=[400, 401, 403, 404],
+    ids=["400_bad_request", "401_unauthorized", "403_forbidden", "404_unknown_deployment"],
+)
+async def rejected_call(request, settings) -> _FailedCall:
+    return await _failed_call(settings, request.param)
+
+
+async def test_foundry_adapter_rejected_status_raises_model_request_error(rejected_call):
+    assert isinstance(rejected_call.error, ModelRequestError)
+
+
+async def test_foundry_adapter_rejected_status_error_is_not_retryable(rejected_call):
+    assert not is_retryable(rejected_call.error)
+
+
+async def test_foundry_adapter_rejected_status_sends_one_request(rejected_call):
+    assert len(rejected_call.requests) == 1
+
+
+# --- build_model_adapter ----------------------------------------------------------------
+
+
+@pytest.fixture
+async def overloaded_primary_run(settings, fake_foundry) -> _FallbackRun:
+    settings = settings.model_copy(update={"fallback_model": "claude-sonnet-5"})
+    fake_foundry.failing = {"claude-opus-5": 529}
+    adapter = build_model_adapter(settings, http_client=fake_foundry.client())
+    usage = []
+
+    result = await adapter.generate(Answer, PROMPT, record_usage=usage.append)
+
+    return _FallbackRun(result, [body["model"] for body in fake_foundry.requests], usage)
+
+
+async def test_build_model_adapter_primary_overloaded_returns_fallback_answer(
+    overloaded_primary_run,
+):
+    assert overloaded_primary_run.result == Answer(answer=4)
+
+
+async def test_build_model_adapter_primary_overloaded_calls_primary_then_fallback(
+    overloaded_primary_run,
+):
+    assert overloaded_primary_run.requested_models == ["claude-opus-5", "claude-sonnet-5"]
+
+
+async def test_build_model_adapter_primary_overloaded_usage_names_fallback_model(
+    overloaded_primary_run,
+):
+    assert [u.model for u in overloaded_primary_run.usage] == ["claude-sonnet-5"]
+
+
+@pytest.fixture
+def no_fallback_adapter(settings, fake_foundry) -> ModelAdapter:
+    fake_foundry.failing = {"claude-opus-5": 529}
+    return build_model_adapter(settings, http_client=fake_foundry.client())
+
+
+async def test_build_model_adapter_no_fallback_primary_overloaded_raises_unavailable(
+    no_fallback_adapter,
+):
+    with pytest.raises(ModelUnavailableError):
+        await _generate(no_fallback_adapter)
+
+
+async def test_build_model_adapter_no_fallback_primary_overloaded_calls_only_primary(
+    no_fallback_adapter, fake_foundry
+):
+    await error_from(_generate(no_fallback_adapter))
+
+    assert len(fake_foundry.requests) == 1
+
+
+async def test_build_model_adapter_called_inside_a_runnable_reaches_caller_callbacks(
+    settings, fake_foundry
+):
+    # Inside the graph, LangGraph sets the run config (with the Langfuse handler) as the
+    # context; the adapter passes no config, so this proves tracing still sees the call.
+    node = _as_node(build_model_adapter(settings, http_client=fake_foundry.client()))
+    handler = _RecordModelStarts()
+
+    await node.ainvoke(None, config={"callbacks": [handler]})
+
+    assert handler.started == 1

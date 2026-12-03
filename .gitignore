@@ -227,3 +227,5 @@ artifacts/
 
 # Local only: the report, its screenshots and report.pdf are never uploaded
 report/
+
+AGENTS.md

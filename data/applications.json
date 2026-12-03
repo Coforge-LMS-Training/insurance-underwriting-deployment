@@ -1,0 +1,144 @@
+{
+  "disclaimer": "Synthetic applications for a lab exercise. The businesses are invented.",
+  "cases": {
+    "APP-001": {
+      "application": {
+        "case_id": "APP-001",
+        "submitted_on": "2026-12-01",
+        "business_id": "BUS-001",
+        "business_name": "Harbor Street Café",
+        "business_class": "cafe",
+        "locations": 1,
+        "annual_revenue": 650000,
+        "years_in_business": 8,
+        "alcohol_sales_pct": 0,
+        "property_coverage_requested": 150000,
+        "liability_coverage_requested": 1000000,
+        "solid_fuel_cooking": false,
+        "high_volume_cooking": false,
+        "fire_suppression_present": true,
+        "hood_cleaning_interval_months": 6,
+        "prior_claims_last_3_years": 0,
+        "business_description": "Neighborhood café serving breakfast and lunch: espresso drinks, pastries baked in-house, sandwiches and salads. Electric ovens and a flat-top griddle under a hood with a wet chemical suppression system. Open 7am to 3pm."
+      },
+      "expected_outcome": {
+        "status": "decided",
+        "decision": "approve",
+        "score_min": 0,
+        "score_max": 0,
+        "rule_points": {
+          "LIQUOR_SHARE": 0,
+          "SOLID_FUEL_COOKING": 0,
+          "HOOD_MAINTENANCE": 0,
+          "NEW_VENTURE": 0,
+          "PROPERTY_PROTECTION": 0,
+          "PRIOR_LOSSES": 0
+        },
+        "knockouts": [],
+        "referral_triggers": []
+      },
+      "notes": "No alcohol, electric cooking, 8 years. Cleaned every 6 months, which is exactly the default required interval, so HOOD_MAINTENANCE doesn't fire. Sprinklered, PPC 2, no claims. The description mentions no alcohol (alcohol_mismatch would fire because alcohol_sales_pct is 0), no solid-fuel or high-volume cooking, and none of the other intake finding categories."
+    },
+    "APP-002": {
+      "application": {
+        "case_id": "APP-002",
+        "submitted_on": "2026-12-01",
+        "business_id": "BUS-002",
+        "business_name": "Ember & Oak Trattoria",
+        "business_class": "full_service_restaurant",
+        "locations": 1,
+        "annual_revenue": 1200000,
+        "years_in_business": 5,
+        "alcohol_sales_pct": 22,
+        "property_coverage_requested": 250000,
+        "liability_coverage_requested": 1000000,
+        "solid_fuel_cooking": true,
+        "high_volume_cooking": false,
+        "fire_suppression_present": true,
+        "hood_cleaning_interval_months": 6,
+        "prior_claims_last_3_years": 1,
+        "business_description": "Full-service Italian restaurant specializing in wood-fired pizzas, with a beer and wine bar. Kitchen open until 11pm."
+      },
+      "expected_outcome": {
+        "status": "decided",
+        "decision": "refer",
+        "score_min": 55,
+        "score_max": 55,
+        "rule_points": {
+          "LIQUOR_SHARE": 5,
+          "SOLID_FUEL_COOKING": 10,
+          "HOOD_MAINTENANCE": 15,
+          "NEW_VENTURE": 0,
+          "PROPERTY_PROTECTION": 5,
+          "PRIOR_LOSSES": 20
+        },
+        "knockouts": [],
+        "referral_triggers": []
+      },
+      "notes": "The DOMAIN.md Section 7 walkthrough. Solid fuel requires monthly cleaning, but the hood is cleaned every 6 months. The one claim is FIRE-OTHER, which the LLM classifies as a cooking fire by quoting 'exhaust duct serving the wood-burning oven'. If it can't classify the claim, the range is 45-55, still refer. Also the fault injection case: risk scoring raises InjectedTimeout (transient: recovers to refer; persistent: escalates with ESC_STAGE_FAILURE)."
+    },
+    "APP-003": {
+      "application": {
+        "case_id": "APP-003",
+        "submitted_on": "2026-12-01",
+        "business_id": "BUS-003",
+        "business_name": "Night Owl Grill & Tap",
+        "business_class": "full_service_restaurant",
+        "locations": 1,
+        "annual_revenue": 1850000,
+        "years_in_business": 2,
+        "alcohol_sales_pct": 38,
+        "property_coverage_requested": 300000,
+        "liability_coverage_requested": 1000000,
+        "solid_fuel_cooking": true,
+        "high_volume_cooking": true,
+        "fire_suppression_present": true,
+        "hood_cleaning_interval_months": 3,
+        "prior_claims_last_3_years": 1,
+        "business_description": "Late-night grill and taproom: burgers and steaks cooked over a charcoal grill and a gas charbroiler, with two dozen craft beers on tap. Kitchen open until 1am."
+      },
+      "expected_outcome": {
+        "status": "decided",
+        "decision": "deny",
+        "score_min": 75,
+        "score_max": 75,
+        "rule_points": {
+          "LIQUOR_SHARE": 15,
+          "SOLID_FUEL_COOKING": 10,
+          "HOOD_MAINTENANCE": 15,
+          "NEW_VENTURE": 15,
+          "PROPERTY_PROTECTION": 0,
+          "PRIOR_LOSSES": 20
+        },
+        "knockouts": [],
+        "referral_triggers": []
+      },
+      "notes": "Alcohol 38% is in the 30-50% tier but not a knockout. Solid fuel and high volume both apply, so the strictest interval (monthly) is required; the hood is cleaned every 3 months. 2 years in business. Sprinklered, PPC 4, so property protection doesn't fire. The 2025 claim has cause code FIRE-COOKING, so it scores 20 without the LLM. Its description mentions the charbroiler, which matches high_volume_cooking: true, so there's no enrichment finding. Deny by score, not by knockout."
+    },
+    "APP-004": {
+      "application": {
+        "case_id": "APP-004",
+        "submitted_on": "2026-12-01",
+        "business_id": "BUS-004",
+        "business_name": "Golden Lantern Kitchen",
+        "business_class": "limited_service_restaurant",
+        "locations": 1,
+        "years_in_business": 6,
+        "property_coverage_requested": 200000,
+        "liability_coverage_requested": 1000000,
+        "solid_fuel_cooking": false,
+        "high_volume_cooking": true,
+        "fire_suppression_present": true,
+        "prior_claims_last_3_years": 0,
+        "business_description": "Family-run counter-service Chinese kitchen: wok-fried dishes, dumplings and noodle soups for dine-in and takeout."
+      },
+      "expected_outcome": {
+        "status": "escalated",
+        "stage": "intake",
+        "escalation_reason": "ESC_INCOMPLETE_APPLICATION",
+        "missing_fields": ["annual_revenue", "alcohol_sales_pct", "hood_cleaning_interval_months"]
+      },
+      "notes": "Three required fields are absent, so intake escalates before enrichment. Its property and claims records exist, so the escalation can only come from intake."
+    }
+  }
+}
