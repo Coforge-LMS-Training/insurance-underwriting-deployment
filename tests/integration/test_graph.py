@@ -73,7 +73,7 @@ async def test_graph_missing_record_skips_risk_scoring():
 
 
 async def test_graph_transient_risk_scoring_failure_recovers():
-    final = await run(model(INTAKE_OK, ENRICHMENT_OK, BAD_OUTPUT, SCORING_OK))
+    final = await run(model(INTAKE_OK, ENRICHMENT_OK, BAD_OUTPUT, SCORING_OK, MEMO_OK))
 
     assert final["risk_assessment"].score_min == 55
 
