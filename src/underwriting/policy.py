@@ -200,12 +200,12 @@ class Policy(_PolicyModel):
     def _supported_by_code(self) -> Self:
         if self.required_inputs.application_required_fields != list(Application.model_fields):
             raise ValueError("application_required_fields differ from the Application form")
-        
+
         if sorted(self.required_inputs.required_sources) != sorted(SUPPORTED_SOURCES):
             raise ValueError(f"required_sources must be exactly {list(SUPPORTED_SOURCES)}")
-        
+
         stages = (self.finding_categories.intake, self.finding_categories.enrichment)
-        
+
         for category in (category for stage in stages for category in stage.categories):
             _check_category(category)
         # Code evaluates every rule and knockout, so each one it implements must be present.
