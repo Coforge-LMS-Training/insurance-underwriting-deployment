@@ -8,6 +8,7 @@ from pydantic import BaseModel
 from tests.fakes import BilledFailure, NoResponse, ScriptedAdapter
 from underwriting.errors import StructuredOutputError, build_retry_policy
 from underwriting.graph import CaseState, Dependencies, build_graph, open_checkpointer
+from underwriting.models import ModelAdapter
 from underwriting.observability import AttemptRecord, Tracer
 from underwriting.policy import Policy, load_policy
 from underwriting.records import ExternalRecords
@@ -110,7 +111,7 @@ def config(run_id: str = "run-1") -> RunnableConfig:
 
 
 def dependencies(
-    scripted: ScriptedAdapter | None = None,
+    scripted: ModelAdapter | None = None,
     *,
     records: ExternalRecords = RECORDS,
     attempts: list[AttemptRecord] | None = None,
@@ -145,7 +146,7 @@ async def run(
 
 async def process(
     tmp_path: Path,
-    scripted: ScriptedAdapter | None = None,
+    scripted: ModelAdapter | None = None,
     *,
     raw_application: dict = RAW_APPLICATION,
     run_id: str | None = "run-1",

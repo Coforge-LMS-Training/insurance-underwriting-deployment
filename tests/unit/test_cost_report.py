@@ -200,6 +200,16 @@ def test_case_cost_attempt_ending_without_reported_usage_is_unknown(status):
     assert case_cost(_run(), attempts).label == "unknown"
 
 
+def test_case_cost_injected_fault_without_usage_stays_measured():
+    # An injected timeout is raised before any model call, so nothing went unreported.
+    injected = _attempt("risk_scoring", status="error", usage=[]).model_copy(
+        update={"error_type": "InjectedTimeout"}
+    )
+    attempts = [INTAKE, ENRICHMENT, injected, _attempt("risk_scoring", attempt=2), RECOMMENDATION]
+
+    assert case_cost(_run(), attempts).label == "measured"
+
+
 def test_case_cost_with_an_unreported_fallback_primary_call_is_unknown():
     assert case_cost(_run(), FALLBACK_RUN).label == "unknown"
 

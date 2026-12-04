@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, m
 from underwriting.errors import ConfigurationError
 
 Effort = Literal["low", "medium", "high", "xhigh", "max"]
+FaultMode = Literal["transient", "persistent"]
 
 
 class Settings(BaseModel):
@@ -30,6 +31,10 @@ class Settings(BaseModel):
     max_output_tokens: int = Field(default=16_000, gt=0)
     request_timeout_s: float = Field(default=45.0, gt=0)
     node_timeout_s: float = Field(default=100.0, gt=0)
+    # Fault injection for the failure demonstration: None in normal runs.
+    fault_mode: FaultMode | None = None
+    # How many risk scoring calls a transient fault fails before one succeeds.
+    fault_failures: int = Field(default=2, gt=0)
 
     @model_validator(mode="after")
     def _requests_fit_inside_node_timeout(self) -> Self:
@@ -55,6 +60,8 @@ class Settings(BaseModel):
             "max_output_tokens": "UNDERWRITING_MAX_OUTPUT_TOKENS",
             "request_timeout_s": "UNDERWRITING_REQUEST_TIMEOUT_S",
             "node_timeout_s": "UNDERWRITING_NODE_TIMEOUT_S",
+            "fault_mode": "UNDERWRITING_FAULT_MODE",
+            "fault_failures": "UNDERWRITING_FAULT_FAILURES",
         }
         values = {field: env[var] for field, var in mapping.items() if env.get(var)}
         try:

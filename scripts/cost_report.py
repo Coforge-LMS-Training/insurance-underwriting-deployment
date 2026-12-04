@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from rich.console import Console
 from rich.table import Table
 
+from underwriting.errors import InjectedTimeout
 from underwriting.models import ModelUsage
 from underwriting.observability import AttemptRecord
 from underwriting.service import RunResult
@@ -111,9 +112,13 @@ def case_cost(run: RunResult, attempts: Sequence[AttemptRecord]) -> CaseCost:
         for attempt in own
         for usage in attempt.usage
     ]
-    # A successful attempt without usage made no model call; a failed one may have.
+    # A successful attempt without usage made no model call; a failed one may have, unless
+    # its failure was injected, which is raised before any model is called.
     unreported = any(call.cost_usd is None for call in calls) or any(
-        attempt.status != "success" and not attempt.usage for attempt in own
+        attempt.status != "success"
+        and not attempt.usage
+        and attempt.error_type != InjectedTimeout.__name__
+        for attempt in own
     )
     return CaseCost(
         case_id=run.case_id,

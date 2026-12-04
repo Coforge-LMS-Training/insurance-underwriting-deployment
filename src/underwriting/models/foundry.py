@@ -25,6 +25,12 @@ from underwriting.errors import (
 )
 from underwriting.models.base import ModelAdapter, ModelUsage, Prompt, UsageSink
 from underwriting.models.fallback import FallbackAdapter
+from underwriting.models.faults import FaultInjectingAdapter
+from underwriting.schemas import ScoringReasoning
+
+# The failure demonstration faults one call: APP-002's risk scoring (PLAN.md Phase 5).
+FAULT_CASE = "APP-002"
+FAULT_TARGET = ScoringReasoning
 
 
 @dataclass(frozen=True)
@@ -142,16 +148,24 @@ def build_foundry_adapter(
 def build_model_adapter(
     settings: Settings,
     *,
+    case_id: str | None = None,
     http_client: httpx2.AsyncClient | None = None,
     callbacks: list[BaseCallbackHandler] | None = None,
 ) -> ModelAdapter:
-    """The primary deployment, wrapped with the fallback deployment when one is configured."""
-    primary = build_foundry_adapter(
+    """The primary deployment, wrapped with the fallback deployment when one is configured.
+
+    With a fault mode set, the model for `FAULT_CASE` is wrapped once more, around both
+    deployments, so its risk scoring call times out and the fallback can't answer it.
+    """
+    adapter: ModelAdapter = build_foundry_adapter(
         settings, settings.model, http_client=http_client, callbacks=callbacks
     )
-    if settings.fallback_model is None:
-        return primary
-    fallback = build_foundry_adapter(
-        settings, settings.fallback_model, http_client=http_client, callbacks=callbacks
-    )
-    return FallbackAdapter(primary, fallback)
+    if settings.fallback_model is not None:
+        fallback = build_foundry_adapter(
+            settings, settings.fallback_model, http_client=http_client, callbacks=callbacks
+        )
+        adapter = FallbackAdapter(adapter, fallback)
+    if settings.fault_mode is None or case_id != FAULT_CASE:
+        return adapter
+    failures = settings.fault_failures if settings.fault_mode == "transient" else None
+    return FaultInjectingAdapter(adapter, FAULT_TARGET, failures)

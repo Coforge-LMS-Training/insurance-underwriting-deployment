@@ -29,6 +29,7 @@ from underwriting.config import Settings
 from underwriting.errors import ConfigurationError
 from underwriting.graph import Dependencies, build_graph, open_checkpointer
 from underwriting.models import build_model_adapter
+from underwriting.models.faults import FaultInjectingAdapter
 from underwriting.observability import AttemptRecord, Tracer, jsonl_writer
 from underwriting.policy import load_policy
 from underwriting.records import load_records
@@ -129,19 +130,27 @@ async def _run(
         write_jsonl(attempt)
         attempts.append(attempt)
 
-    deps = Dependencies(
-        policy=load_policy(),
-        model=build_model_adapter(settings, callbacks=callbacks),
-        records=load_records(),
-        tracer=Tracer(write=record, langfuse=langfuse),
-    )
     console = Console()
+    policy, records, tracer = load_policy(), load_records(), Tracer(write=record, langfuse=langfuse)
+
+    def deps_for(case_id: str) -> Dependencies:
+        # A model per case: an injected fault applies to one case only, and a transient
+        # fault's count of failures starts again for each run.
+        model = build_model_adapter(settings, case_id=case_id, callbacks=callbacks)
+        if isinstance(model, FaultInjectingAdapter):
+            console.print(Text(_fault_notice(settings, case_id), style="bold yellow"))
+        return Dependencies(policy=policy, model=model, records=records, tracer=tracer)
+
     ARTIFACTS.mkdir(exist_ok=True)
     async with open_checkpointer(ARTIFACTS / "checkpoints.sqlite") as checkpointer:
         graph = build_graph(node_timeout_s=settings.node_timeout_s, checkpointer=checkpointer)
         if args.command == "resume":
             result = await resume_run(
-                args.case_id, args.run_id, graph=graph, deps=deps, results_dir=RESULTS_DIR
+                args.case_id,
+                args.run_id,
+                graph=graph,
+                deps=deps_for(args.case_id),
+                results_dir=RESULTS_DIR,
             )
             _print(console, result, attempts, full=args.full)
             return 0
@@ -151,11 +160,18 @@ async def _run(
                 case_id,
                 cases[case_id]["application"],
                 graph=graph,
-                deps=deps,
+                deps=deps_for(case_id),
                 results_dir=RESULTS_DIR,
             )
             _print(console, result, attempts, full=args.full)
     return 0
+
+
+def _fault_notice(settings: Settings, case_id: str) -> str:
+    if settings.fault_mode == "transient":
+        failures = f"its first {settings.fault_failures} risk scoring calls time out"
+        return f"Fault injection (transient): {case_id}, {failures}, then the call goes through"
+    return f"Fault injection (persistent): every {case_id} risk scoring call times out"
 
 
 def _print(

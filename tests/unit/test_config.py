@@ -57,6 +57,31 @@ def test_settings_fallback_same_as_primary_raises_configuration_error():
         Settings.from_env({"UNDERWRITING_FALLBACK_MODEL": "claude-opus-5"})
 
 
+def test_settings_without_fault_mode_injects_no_fault(default_settings):
+    assert default_settings.fault_mode is None
+
+
+def test_settings_fault_mode_is_read_from_the_environment():
+    settings = Settings.from_env(CREDENTIALS | {"UNDERWRITING_FAULT_MODE": "persistent"})
+
+    assert settings.fault_mode == "persistent"
+
+
+def test_settings_transient_fault_fails_twice_by_default(default_settings):
+    # Two failed attempts out of three, so the third succeeds.
+    assert default_settings.fault_failures == 2
+
+
+def test_settings_unknown_fault_mode_raises_configuration_error():
+    with pytest.raises(ConfigurationError):
+        Settings.from_env(CREDENTIALS | {"UNDERWRITING_FAULT_MODE": "sometimes"})
+
+
+def test_settings_zero_fault_failures_raises_configuration_error():
+    with pytest.raises(ConfigurationError):
+        Settings.from_env(CREDENTIALS | {"UNDERWRITING_FAULT_FAILURES": "0"})
+
+
 def test_settings_unknown_effort_raises_configuration_error():
     with pytest.raises(ConfigurationError):
         Settings.from_env({"UNDERWRITING_EFFORT": "extreme"})

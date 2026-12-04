@@ -11,6 +11,7 @@ from pydantic import BaseModel, ValidationError
 from tests.fakes import ERROR_BODY, error_from, messages_response
 from underwriting.config import Settings
 from underwriting.errors import (
+    InjectedTimeout,
     ModelRequestError,
     ModelUnavailableError,
     StructuredOutputError,
@@ -18,6 +19,7 @@ from underwriting.errors import (
 )
 from underwriting.models import ModelAdapter, ModelUsage, Prompt, build_model_adapter
 from underwriting.models.foundry import FoundryAdapter, build_foundry_adapter
+from underwriting.schemas import ScoringReasoning
 
 
 class Answer(BaseModel):
@@ -421,6 +423,56 @@ async def test_build_model_adapter_no_fallback_primary_overloaded_calls_only_pri
     no_fallback_adapter, fake_foundry
 ):
     await error_from(_generate(no_fallback_adapter))
+
+    assert len(fake_foundry.requests) == 1
+
+
+# --- build_model_adapter: fault injection (PLAN.md Phase 5) ------------------------------
+
+
+def _faulted(settings: Settings, fake_foundry, case_id: str) -> ModelAdapter:
+    # With a fallback configured, so the test also shows the fallback can't rescue the fault.
+    settings = settings.model_copy(
+        update={"fault_mode": "persistent", "fallback_model": "claude-sonnet-5"}
+    )
+    return build_model_adapter(settings, case_id=case_id, http_client=fake_foundry.client())
+
+
+async def _score(adapter: ModelAdapter) -> ScoringReasoning:
+    return await adapter.generate(ScoringReasoning, PROMPT, record_usage=lambda _: None)
+
+
+async def test_build_model_adapter_fault_mode_times_out_app_002_risk_scoring(
+    settings, fake_foundry
+):
+    adapter = _faulted(settings, fake_foundry, "APP-002")
+
+    with pytest.raises(InjectedTimeout):
+        await _score(adapter)
+
+
+async def test_build_model_adapter_fault_mode_sends_no_request_for_the_faulted_call(
+    settings, fake_foundry
+):
+    adapter = _faulted(settings, fake_foundry, "APP-002")
+
+    await error_from(_score(adapter))
+
+    assert fake_foundry.requests == []
+
+
+async def test_build_model_adapter_fault_mode_leaves_other_cases_alone(settings, fake_foundry):
+    adapter = _faulted(settings, fake_foundry, "APP-001")
+
+    await error_from(_score(adapter))
+
+    assert len(fake_foundry.requests) == 1
+
+
+async def test_build_model_adapter_without_fault_mode_leaves_app_002_alone(settings, fake_foundry):
+    adapter = build_model_adapter(settings, case_id="APP-002", http_client=fake_foundry.client())
+
+    await error_from(_score(adapter))
 
     assert len(fake_foundry.requests) == 1
 
