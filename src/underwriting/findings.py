@@ -10,7 +10,7 @@ from pathlib import Path
 from string import Template
 
 from underwriting.policy import PRECONDITIONS, FindingCategory, FindingStage
-from underwriting.schemas import Application, DiscardedFinding, Finding
+from underwriting.schemas import Application, Finding
 
 PROMPTS_DIR = Path(__file__).resolve().parent / "prompts"
 
@@ -26,8 +26,8 @@ def verify_findings[F: Finding](
     stage: FindingStage,
     application: Application,
     source_text: Callable[[F], str | None],
-) -> tuple[list[F], list[DiscardedFinding]]:
-    """Split findings into verified and discarded.
+) -> tuple[list[F], list[tuple[F, str]]]:
+    """Split findings into verified ones and discarded ones with the reason for each.
 
     `source_text` gives the text a finding must quote, or None when the finding names a
     source that doesn't exist (an unknown claim_id).
@@ -39,7 +39,7 @@ def verify_findings[F: Finding](
         if reason is None:
             verified.append(finding)
         else:
-            discarded.append(DiscardedFinding(finding=finding, reason=reason))
+            discarded.append((finding, reason))
     return verified, discarded
 
 

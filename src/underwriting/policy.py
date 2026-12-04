@@ -5,6 +5,7 @@ needs them. Loading also checks that the code supports everything the policy ask
 an unsupported policy fails before any case is processed.
 """
 
+import hashlib
 from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated, Literal, Self
@@ -193,6 +194,11 @@ class Policy(_PolicyModel):
     decision_bands: list[DecisionBand]
     uncertainty_reasons: dict[str, dict[str, str]]
     information_requests: dict[str, str]
+
+    @property
+    def content_hash(self) -> str:
+        """SHA-256 of the policy's contents: tells apart two policies with one version number."""
+        return hashlib.sha256(self.model_dump_json().encode()).hexdigest()
 
     def rule[R: BaseModel](self, kind: type[R]) -> R:
         """The policy's rule of type `kind`; the validator guarantees there is exactly one."""

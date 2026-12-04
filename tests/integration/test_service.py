@@ -1,8 +1,11 @@
 """The service: the one entry point that runs a case, saves its result and resumes a stopped run."""
 
+import asyncio
+from datetime import UTC, datetime
+
 import pytest
 
-from tests.fakes import ScriptedAdapter
+from tests.fakes import ScriptedAdapter, error_from
 from tests.integration.cases import (
     BAD_OUTPUT,
     ENRICHMENT_OK,
@@ -10,6 +13,7 @@ from tests.integration.cases import (
     FULL_RUN,
     INTAKE_OK,
     MEMO_OK,
+    POLICY,
     RAW_APPLICATION,
     SCORING_OK,
     dependencies,
@@ -18,20 +22,39 @@ from tests.integration.cases import (
 )
 from underwriting.errors import ModelRequestError
 from underwriting.graph import build_graph, open_checkpointer
-from underwriting.service import RunNotResumableError, RunResult, resume_run
+from underwriting.policy import Policy
+from underwriting.service import (
+    CaseIdMismatchError,
+    PolicyMismatchError,
+    RunAlreadyExistsError,
+    RunInProgressError,
+    RunNotResumableError,
+    RunResult,
+    resume_run,
+)
 
 INCOMPLETE_APPLICATION = {**RAW_APPLICATION, "locations": None}
+# The application names a different case from the one the service was asked to run.
+MISMATCHED_APPLICATION = {**RAW_APPLICATION, "case_id": "APP-OTHER"}
+NEXT_POLICY = POLICY.model_copy(update={"policy_version": "v2"})
+# The same version number with different contents: an edit made without a new version.
+EDITED_POLICY = POLICY.model_copy(update={"score_cap": 90})
+OTHER_POLICIES = pytest.mark.parametrize(
+    "policy", [NEXT_POLICY, EDITED_POLICY], ids=["new_version", "same_version_edited"]
+)
 # A bad key or deployment: a technical failure, re-raised by the pipeline and never retried.
 REJECTED = ModelRequestError("unknown deployment")
 
 
-async def _resume(tmp_path, scripted: ScriptedAdapter, run_id: str = "run-1") -> RunResult:
+async def _resume(
+    tmp_path, scripted: ScriptedAdapter, run_id: str = "run-1", *, policy: Policy = POLICY
+) -> RunResult:
     async with open_checkpointer(tmp_path / "checkpoints.sqlite") as checkpointer:
         return await resume_run(
             "APP-002",
             run_id,
             graph=build_graph(retry_policy=FAST_RETRY, node_timeout_s=5, checkpointer=checkpointer),
-            deps=dependencies(scripted),
+            deps=dependencies(scripted, policy=policy),
             results_dir=tmp_path / "results",
         )
 
@@ -40,6 +63,14 @@ async def _stop_at_risk_scoring(tmp_path) -> None:
     """Run 'run-1' until risk scoring's request is rejected, which stops the run."""
     with pytest.raises(ModelRequestError):
         await process(tmp_path, model(INTAKE_OK, ENRICHMENT_OK, REJECTED))
+
+
+async def _finish_without_a_result_file(tmp_path) -> None:
+    """Run 'run-1' to its decision while the result can't be written, then free the path."""
+    (tmp_path / "results").write_text("a file where the results directory should be")
+    with pytest.raises(OSError):
+        await process(tmp_path)
+    (tmp_path / "results").unlink()
 
 
 # A run
@@ -138,6 +169,84 @@ async def test_service_technical_failure_writes_no_result(tmp_path):
     assert not (tmp_path / "results" / "APP-002" / "run-1.json").exists()
 
 
+# Run identity: a fresh run never reuses a thread or runs under another case's ID
+
+
+async def test_service_reused_run_id_is_rejected(tmp_path):
+    await process(tmp_path)
+
+    with pytest.raises(RunAlreadyExistsError):
+        await process(tmp_path, model(), raw_application=INCOMPLETE_APPLICATION)
+
+
+async def test_service_reused_run_id_runs_no_agent(tmp_path):
+    await process(tmp_path)
+    scripted = model(*FULL_RUN)
+
+    await error_from(process(tmp_path, scripted))
+
+    assert scripted.prompts == []
+
+
+async def test_service_reused_run_id_keeps_the_first_result(tmp_path):
+    first = await process(tmp_path)
+    await error_from(process(tmp_path, model(), raw_application=INCOMPLETE_APPLICATION))
+
+    saved = (tmp_path / "results" / "APP-002" / "run-1.json").read_text()
+
+    assert RunResult.model_validate_json(saved) == first
+
+
+async def test_service_concurrent_starts_of_one_run_id_run_it_once(tmp_path):
+    # Both pass the checkpoint check before either writes one, unless the thread is claimed.
+    outcomes = await asyncio.gather(
+        process(tmp_path, model(*FULL_RUN, delay_s=0.05)),
+        process(tmp_path, model(*FULL_RUN, delay_s=0.05)),
+        return_exceptions=True,
+    )
+
+    assert sorted(type(outcome).__name__ for outcome in outcomes) == [
+        RunInProgressError.__name__,
+        RunResult.__name__,
+    ]
+
+
+async def test_service_application_for_another_case_is_rejected(tmp_path):
+    with pytest.raises(CaseIdMismatchError):
+        await process(tmp_path, raw_application=MISMATCHED_APPLICATION)
+
+
+async def test_service_application_for_another_case_runs_no_agent(tmp_path):
+    scripted = model(*FULL_RUN)
+
+    await error_from(process(tmp_path, scripted, raw_application=MISMATCHED_APPLICATION))
+
+    assert scripted.prompts == []
+
+
+async def test_service_application_for_another_case_writes_no_result(tmp_path):
+    await error_from(process(tmp_path, raw_application=MISMATCHED_APPLICATION))
+
+    assert not (tmp_path / "results").exists()
+
+
+@pytest.mark.parametrize(
+    "raw_application",
+    [
+        {key: value for key, value in RAW_APPLICATION.items() if key != "case_id"},
+        {**RAW_APPLICATION, "case_id": "   "},
+        {**RAW_APPLICATION, "case_id": 2},
+    ],
+    ids=["missing", "blank", "not_text"],
+)
+async def test_service_application_without_a_valid_case_id_escalates_as_incomplete(
+    tmp_path, raw_application
+):
+    result = await process(tmp_path, model(), raw_application=raw_application)
+
+    assert result.escalation_reason == "ESC_INCOMPLETE_APPLICATION"
+
+
 # Case isolation: two runs of one case share nothing
 
 
@@ -203,13 +312,84 @@ async def test_service_resumed_run_writes_its_result_file(tmp_path):
     assert (tmp_path / "results" / "APP-002" / "run-1.json").exists()
 
 
+@OTHER_POLICIES
+async def test_service_resume_under_another_policy_is_rejected(tmp_path, policy):
+    await _stop_at_risk_scoring(tmp_path)
+
+    with pytest.raises(PolicyMismatchError):
+        await _resume(tmp_path, model(SCORING_OK, MEMO_OK), policy=policy)
+
+
+@OTHER_POLICIES
+async def test_service_resume_under_another_policy_runs_no_agent(tmp_path, policy):
+    await _stop_at_risk_scoring(tmp_path)
+    scripted = model(SCORING_OK, MEMO_OK)
+
+    await error_from(_resume(tmp_path, scripted, policy=policy))
+
+    assert scripted.prompts == []
+
+
+async def test_service_concurrent_resumes_of_one_run_finish_it_once(tmp_path):
+    await _stop_at_risk_scoring(tmp_path)
+
+    outcomes = await asyncio.gather(
+        _resume(tmp_path, model(SCORING_OK, MEMO_OK, delay_s=0.05)),
+        _resume(tmp_path, model(SCORING_OK, MEMO_OK, delay_s=0.05)),
+        return_exceptions=True,
+    )
+
+    assert sorted(type(outcome).__name__ for outcome in outcomes) == [
+        RunInProgressError.__name__,
+        RunResult.__name__,
+    ]
+
+
+# Result recovery: a run that decided but couldn't save its result
+
+
+async def test_service_finished_run_without_a_result_file_recovers_its_decision(tmp_path):
+    await _finish_without_a_result_file(tmp_path)
+
+    result = await _resume(tmp_path, model())
+
+    assert result.final_recommendation.decision == "refer"
+
+
+async def test_service_recovering_a_result_runs_no_agent(tmp_path):
+    await _finish_without_a_result_file(tmp_path)
+    scripted = model()
+
+    await _resume(tmp_path, scripted)
+
+    assert scripted.prompts == []
+
+
+async def test_service_recovered_result_is_saved(tmp_path):
+    await _finish_without_a_result_file(tmp_path)
+
+    result = await _resume(tmp_path, model())
+
+    saved = (tmp_path / "results" / "APP-002" / "run-1.json").read_text()
+    assert RunResult.model_validate_json(saved) == result
+
+
+async def test_service_recovered_result_keeps_the_original_start_time(tmp_path):
+    await _finish_without_a_result_file(tmp_path)
+    recovery_started = datetime.now(UTC)
+
+    result = await _resume(tmp_path, model())
+
+    assert result.started_at < recovery_started
+
+
 @pytest.mark.parametrize(
     "scripted, raw_application",
     [(None, RAW_APPLICATION), (model(), INCOMPLETE_APPLICATION)],
     ids=["decided", "escalated"],
 )
 async def test_service_finished_run_cannot_be_resumed(tmp_path, scripted, raw_application):
-    # Resuming would run its last stages again and could overwrite a saved decision.
+    # Its result file exists: resuming would run its last stages again and could overwrite it.
     await process(tmp_path, scripted, raw_application=raw_application)
 
     with pytest.raises(RunNotResumableError):

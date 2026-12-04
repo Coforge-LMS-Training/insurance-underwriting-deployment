@@ -7,7 +7,12 @@ from underwriting.findings import system_prompt, verify_findings
 from underwriting.models import ModelAdapter, Prompt, UsageSink
 from underwriting.policy import Policy
 from underwriting.records import RecordsProvider
-from underwriting.schemas import Application, EnrichmentData, EnrichmentReasoning
+from underwriting.schemas import (
+    Application,
+    DiscardedClaimFinding,
+    EnrichmentData,
+    EnrichmentReasoning,
+)
 
 PROMPT_VERSION = "enrichment_v2"
 
@@ -77,7 +82,9 @@ async def enrichment_agent(
         claims_in_lookback=claims,
         undeclared_claims=undeclared,
         findings=findings,
-        discarded_findings=discarded,
+        discarded_findings=[
+            DiscardedClaimFinding(finding=finding, reason=reason) for finding, reason in discarded
+        ],
         referral_triggers=[stage.raises] if findings or undeclared else [],
     )
 

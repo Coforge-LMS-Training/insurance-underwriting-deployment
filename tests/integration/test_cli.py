@@ -8,10 +8,16 @@ import re
 
 from rich.console import Console, RenderableType
 
-from tests.fakes import ScriptedAdapter
+from tests.fakes import NoResponse, ScriptedAdapter
 from tests.integration.cases import BAD_OUTPUT, FULL_RUN, RAW_APPLICATION, model, process
 from underwriting.cli import langfuse_from_env, main, parse_args, render_run
 from underwriting.observability import AttemptRecord
+from underwriting.schemas import GuardrailFinding
+from underwriting.service import RunResult
+
+PRECEDENCE_BREACH = GuardrailFinding(
+    check="decision_precedence", detail="proposed approve; the decision precedence gives refer"
+)
 
 
 def _text(renderable: RenderableType) -> str:
@@ -26,6 +32,19 @@ async def _printed(
     attempts: list[AttemptRecord] = []
     result = await process(tmp_path, scripted, attempts=attempts, **options)
     return _text(render_run(result, attempts, full=full)), attempts
+
+
+async def _rejected_approval(tmp_path) -> RunResult:
+    """APP-002's result as if the guardrail had turned a proposed approval into a referral."""
+    result = await process(tmp_path)
+    final = result.final_recommendation
+    approval = final.recommendation.model_copy(
+        update={"decision": "approve", "headline": "Approve: a low-risk trattoria."}
+    )
+    rejected = final.model_copy(
+        update={"recommendation": approval, "guardrail_findings": [PRECEDENCE_BREACH]}
+    )
+    return result.model_copy(update={"final_recommendation": rejected})
 
 
 def _panels(text: str) -> list[tuple[str, str]]:
@@ -108,6 +127,13 @@ async def test_cli_trace_shows_each_attempts_tokens(tmp_path):
     assert "10 in / 2 out tokens" in text
 
 
+async def test_cli_trace_shows_a_call_with_unreported_usage(tmp_path):
+    # Intake's first call times out, so its usage is unknown; the retry answers.
+    text, _ = await _printed(tmp_path, model(NoResponse(), *FULL_RUN))
+
+    assert "+ 1 call with usage unreported" in text
+
+
 async def test_cli_trace_shows_why_an_attempt_failed(tmp_path):
     text, _ = await _printed(tmp_path, model(BAD_OUTPUT, *FULL_RUN))
 
@@ -135,6 +161,22 @@ async def test_cli_outcome_shows_the_escalation_reason(tmp_path):
     )
 
     assert "Escalated: ESC_INCOMPLETE_APPLICATION" in text
+
+
+async def test_cli_outcome_after_a_guardrail_referral_headline_names_the_referral(tmp_path):
+    result = await _rejected_approval(tmp_path)
+
+    text = _text(render_run(result, []))
+
+    assert "Headline: Refer: " in text
+
+
+async def test_cli_outcome_after_a_guardrail_referral_labels_the_rejected_proposal(tmp_path):
+    result = await _rejected_approval(tmp_path)
+
+    text = _text(render_run(result, []))
+
+    assert "Proposed: Approve: a low-risk trattoria." in text
 
 
 # Compact panels by default; --full prints the complete JSON

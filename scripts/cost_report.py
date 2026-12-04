@@ -30,9 +30,11 @@ PRICING_SOURCE = "platform.claude.com pricing, Claude in Microsoft Foundry, chec
 DEFAULT_CASES = ["APP-001", "APP-002", "APP-003"]
 ARTIFACTS = Path("artifacts")
 
-# measured: every model call reported its tokens. unknown: an attempt ended without reporting
-# them (cancelled by a timeout, or failed before a response), so the cost shown is a lower bound.
+# measured: every model call reported its tokens. unknown: a call failed without reporting them
+# (an error response or no response, including a primary call before its fallback) or an
+# attempt was cancelled first, so the cost shown is a lower bound.
 CostLabel = Literal["measured", "unknown"]
+UNREPORTED = "unreported"
 
 
 class CostReportError(Exception):
@@ -45,9 +47,10 @@ class CallCost(BaseModel):
     stage: str
     attempt: int
     model: str
-    input_tokens: int
-    output_tokens: int
-    cost_usd: float
+    # None when the call reported no usage.
+    input_tokens: int | None
+    output_tokens: int | None
+    cost_usd: float | None
 
 
 class CaseCost(BaseModel):
@@ -75,13 +78,18 @@ class Summary(BaseModel):
     label: CostLabel
 
 
-def call_cost_usd(usage: ModelUsage) -> float:
-    """(input_tokens x input price + output_tokens x output price) / 1,000,000 (PLAN.md §7)."""
+def call_cost_usd(usage: ModelUsage) -> float | None:
+    """(input_tokens x input price + output_tokens x output price) / 1,000,000 (PLAN.md §7).
+
+    None when the call reported no usage: its cost is unknown, not zero.
+    """
     if usage.cache_read_tokens or usage.cache_creation_tokens:
         # Prompt caching is disabled; cache tokens would need their own prices.
         raise CostReportError(f"{usage.model} reported cache tokens, which have no price here")
     if usage.model not in PRICES_PER_MTOK:
         raise CostReportError(f"No price for model {usage.model!r}; add it to PRICES_PER_MTOK")
+    if usage.input_tokens is None or usage.output_tokens is None:
+        return None
     input_price, output_price = PRICES_PER_MTOK[usage.model]
     return (usage.input_tokens * input_price + usage.output_tokens * output_price) / 1_000_000
 
@@ -104,15 +112,17 @@ def case_cost(run: RunResult, attempts: Sequence[AttemptRecord]) -> CaseCost:
         for usage in attempt.usage
     ]
     # A successful attempt without usage made no model call; a failed one may have.
-    unreported = any(attempt.status != "success" and not attempt.usage for attempt in own)
+    unreported = any(call.cost_usd is None for call in calls) or any(
+        attempt.status != "success" and not attempt.usage for attempt in own
+    )
     return CaseCost(
         case_id=run.case_id,
         run_id=run.run_id,
         calls=calls,
-        cost_usd=sum(call.cost_usd for call in calls),
+        cost_usd=sum(call.cost_usd or 0 for call in calls),
         label="unknown" if unreported else "measured",
-        input_tokens=sum(call.input_tokens for call in calls),
-        output_tokens=sum(call.output_tokens for call in calls),
+        input_tokens=sum(call.input_tokens or 0 for call in calls),
+        output_tokens=sum(call.output_tokens or 0 for call in calls),
         latency_ms=run.duration_ms,
     )
 
@@ -152,7 +162,7 @@ def latex_table(cases: Sequence[CaseCost], summary: Summary) -> str:
     ]
     call_rows = [
         f"{case.case_id} & {_tex(call.stage)} & {call.attempt} & {_tex(call.model)} & "
-        f"{call.input_tokens} & {call.output_tokens} & {_usd(call.cost_usd)} \\\\"
+        f"{_count(call.input_tokens)} & {_count(call.output_tokens)} & {_usd(call.cost_usd)} \\\\"
         for case in cases
         for call in case.calls
     ]
@@ -174,8 +184,8 @@ def latex_table(cases: Sequence[CaseCost], summary: Summary) -> str:
         r"\hline",
         r"\end{tabular}",
         f"\\caption{{Cost and end-to-end latency of each case's latest run. Prices: "
-        f"{_tex(PRICING_SOURCE)}. Measured: every model call reported its tokens; unknown: an "
-        r"attempt ended without reporting them, so the cost shown is a lower bound.}",
+        f"{_tex(PRICING_SOURCE)}. Measured: every model call reported its tokens; unknown: a "
+        r"call or attempt ended without reporting them, so the cost shown is a lower bound.}",
         r"\label{tab:cost-per-case}",
         r"\end{table}",
         "",
@@ -238,8 +248,8 @@ def _print(console: Console, cases: Sequence[CaseCost], summary: Summary) -> Non
                 call.stage,
                 str(call.attempt),
                 call.model,
-                str(call.input_tokens),
-                str(call.output_tokens),
+                _count(call.input_tokens),
+                _count(call.output_tokens),
                 _usd(call.cost_usd, latex=False),
             )
     per_case = Table("Case", "Calls", "In", "Out", "Cost", "Label", "Latency", title="Cases")
@@ -272,9 +282,15 @@ def _load_result(path: Path) -> RunResult:
         raise CostReportError(f"Can't read result {path}: {error}") from error
 
 
-def _usd(value: float, *, latex: bool = True) -> str:
+def _usd(value: float | None, *, latex: bool = True) -> str:
+    if value is None:
+        return UNREPORTED
     dollar = r"\$" if latex else "$"
     return f"{dollar}{value:.4f}"
+
+
+def _count(tokens: int | None) -> str:
+    return UNREPORTED if tokens is None else str(tokens)
 
 
 def _seconds(milliseconds: float) -> str:

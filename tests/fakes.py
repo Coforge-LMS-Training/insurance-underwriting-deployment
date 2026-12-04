@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 import httpx2
 from pydantic import BaseModel
 
+from underwriting.errors import ModelUnavailableError
 from underwriting.models import ModelUsage, Prompt, UsageSink
 
 ERROR_BODY = {"type": "error", "error": {"type": "api_error", "message": "simulated"}}
@@ -42,7 +43,8 @@ def messages_response(text: str, *, input_tokens: int = 12, output_tokens: int =
 
 @dataclass
 class FakeFoundry:
-    """Answers with `status` and `body`, except deployments listed in `failing` (status only).
+    """Answers with `status` and `body`, except deployments listed in `failing` (status only)
+    and in `timing_out` (no response).
 
     Keeps every request body, so tests can check what was sent and to which deployment.
     """
@@ -50,11 +52,14 @@ class FakeFoundry:
     status: int = 200
     body: dict = field(default_factory=lambda: messages_response('{"answer": 4}'))
     failing: dict[str, int] = field(default_factory=dict)
+    timing_out: set[str] = field(default_factory=set)
     requests: list[dict] = field(default_factory=list)
 
     def handle(self, request: httpx2.Request) -> httpx2.Response:
         body = json.loads(request.content)
         self.requests.append(body)
+        if body["model"] in self.timing_out:
+            raise httpx2.ReadTimeout("simulated", request=request)
         if body["model"] in self.failing:
             return httpx2.Response(self.failing[body["model"]], json=ERROR_BODY)
         return httpx2.Response(self.status, json=self.body)
@@ -70,6 +75,11 @@ class BilledFailure:
     error: Exception
 
 
+@dataclass(frozen=True)
+class NoResponse:
+    """A scripted call that got no response, like a timeout: usage unknown, model unavailable."""
+
+
 @dataclass
 class ScriptedAdapter:
     """A `ModelAdapter` that returns or raises the scripted outcomes in order.
@@ -78,7 +88,7 @@ class ScriptedAdapter:
     """
 
     model: str
-    outcomes: list[BaseModel | Exception | BilledFailure]
+    outcomes: list[BaseModel | Exception | BilledFailure | NoResponse]
     prompts: list[Prompt] = field(default_factory=list)
     delay_s: float = 0
 
@@ -90,6 +100,13 @@ class ScriptedAdapter:
         outcome = self.outcomes.pop(0)
         if isinstance(outcome, Exception):
             raise outcome
+        if isinstance(outcome, NoResponse):
+            record_usage(
+                ModelUsage(
+                    model=self.model, outcome="no_response", input_tokens=None, output_tokens=None
+                )
+            )
+            raise ModelUnavailableError("simulated timeout")
         record_usage(ModelUsage(model=self.model, input_tokens=10, output_tokens=2))
         if isinstance(outcome, BilledFailure):
             raise outcome.error
