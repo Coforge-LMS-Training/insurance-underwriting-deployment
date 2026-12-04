@@ -29,3 +29,36 @@ jobs:
 
       - name: Offline tests
         run: uv run pytest -m "not llm"
+
+  # Live-model evaluations call Claude in Foundry and cost money, so they run only after a
+  # merge to main, once the offline checks pass; never on branch pushes or pull requests.
+  live-evals:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      ANTHROPIC_FOUNDRY_API_KEY: ${{ secrets.ANTHROPIC_FOUNDRY_API_KEY }}
+      ANTHROPIC_FOUNDRY_RESOURCE: ${{ secrets.ANTHROPIC_FOUNDRY_RESOURCE }}
+      ANTHROPIC_FOUNDRY_BASE_URL: ${{ secrets.ANTHROPIC_FOUNDRY_BASE_URL }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.4.1
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      # The live tests skip without a key; in CI a skip must fail the job, not pass it.
+      - name: Check the Foundry secrets are set
+        run: |
+          if [ -z "$ANTHROPIC_FOUNDRY_API_KEY" ] || \
+             [ -z "$ANTHROPIC_FOUNDRY_RESOURCE$ANTHROPIC_FOUNDRY_BASE_URL" ]; then
+            echo "::error::Set the ANTHROPIC_FOUNDRY_API_KEY secret, and ANTHROPIC_FOUNDRY_RESOURCE or ANTHROPIC_FOUNDRY_BASE_URL."
+            exit 1
+          fi
+
+      - name: Live-model evaluations
+        run: uv run pytest -m llm -rs
