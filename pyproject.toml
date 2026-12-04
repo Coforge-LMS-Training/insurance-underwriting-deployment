@@ -46,4 +46,4 @@ pythonpath = ["."]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 addopts = "--strict-markers"
-markers = ["llm: calls the live model; run manually, never in CI"]
+markers = ["llm: calls the live model; in CI only after a merge to main"]

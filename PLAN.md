@@ -17,7 +17,7 @@ The deliverable is a local, CLI-driven application using shared case state and c
 - **Domain:** small commercial insurance, a Business Owner's Policy (BOP) for restaurants (`DOMAIN.md`). The pipeline makes the underwriting decision (approve, deny or refer); it does not calculate a premium. One location per submission, received as a structured JSON application form; no free-text email parsing or document processing. The rules are synthetic, loosely modeled on real practice, and not any carrier's guidelines.
 - Four LLM reasoning steps; validation, scoring and policy enforcement are ordinary Python.
 - Human review means a persisted, clearly identified referral. No underwriter UI or pause/resume.
-- Out of scope: frontend, cross-case memory, cloud deployment. Docker only runs the pipeline and builds the report locally (`Dockerfile`, `compose.yaml`); it isn't a deployment. A message queue is optional and only after submission is complete (Section 11).
+- Out of scope: frontend, cross-case memory, cloud deployment. Docker only runs the pipeline (`Dockerfile`, `compose.yaml`); it isn't a deployment. A message queue is optional and only after submission is complete (Section 11).
 
 ## 2. Technology decisions
 
@@ -35,7 +35,7 @@ The deliverable is a local, CLI-driven application using shared case state and c
 | Structured logging | Python `logging` with one small JSON formatter: logger `underwriting.attempts` writes attempt records to `artifacts/traces.jsonl`; logger `underwriting` writes operational events (run start/end, escalations, technical failures) to stderr | One mechanism for both evidence and operations; correlation IDs on every line; no extra dependency |
 | CLI | `argparse` + Rich | Run cases, print traces and cost summaries |
 | Testing / CI | pytest, pytest-asyncio, Ruff, GitHub Actions | Deterministic offline tests and lint gates |
-| Submission report | LaTeX (`report/report.tex`, local only), built with `latexmk` in a TeX Live container (`docker compose run --rm report`); one section per deliverable item; images from `report/screenshots/` | Updated at the end of every phase, so the PDF grows with the work; generated tables come straight from trace data; nothing in `report/` is committed |
+| Submission report | LaTeX (`report/report.tex`, local only), built locally with `tectonic report/report.tex`; one section per deliverable item; images from `report/screenshots/` | Updated at the end of every phase, so the PDF grows with the work; generated tables come straight from trace data; nothing in `report/` is committed |
 
 Async throughout (`ainvoke`, async agents and nodes): LangGraph node timeouts apply only to async nodes. Model ID, timeouts and max output tokens are configurable. Credentials come from environment variables; never commit secrets or checkpoint files.
 
@@ -186,7 +186,7 @@ underwriting-pipeline/
 ├── .gitignore
 ├── .dockerignore
 ├── Dockerfile                 # the pipeline image
-├── compose.yaml               # app, and report (TeX Live) for report.pdf
+├── compose.yaml               # app: the pipeline, with .env passed at run time
 ├── .github/workflows/ci.yml
 ├── src/underwriting/
 │   ├── config.py
@@ -255,8 +255,8 @@ Work test-first: write the failing test, make the smallest change that passes, r
 - [x] **First commit:** `PLAN.md`, `DOMAIN.md` and `data/`, before any implementation code. This commit is the evidence that the design came first (rubric item 1).
 - [x] Initialize the uv project, lock file, Ruff, pytest, `.env.example` and `.gitignore` (`report/`, `artifacts/`).
 - [x] CI workflow (`ruff check`, `ruff format --check`, `pytest -m "not llm"`), running on every push from now on. Part 6 is only *captured* last; CI runs throughout.
-- [x] Report skeleton (local only): `report/report.tex` with one section per deliverable item, reading images from `report/screenshots/`. A missing screenshot renders as a labeled placeholder, so the report builds from day one: `docker compose run --rm report` (TeX Live container running `latexmk -pdf -cd report/report.tex`; no local LaTeX install).
-- [x] Containers: `Dockerfile` (the pipeline: Python 3.12, locked dependencies, non-root; secrets passed from `.env` at run time, never baked in) and `compose.yaml` (`app`, and `report` for the PDF).
+- [x] Report skeleton (local only): `report/report.tex` with one section per deliverable item, reading images from `report/screenshots/`. A missing screenshot renders as a labeled placeholder, so the report builds from day one: `tectonic report/report.tex`.
+- [x] Containers: `Dockerfile` (the pipeline: Python 3.12, locked dependencies, non-root; secrets passed from `.env` at run time, never baked in) and `compose.yaml` (`app`).
 - [x] Write `scripts/smoke_langgraph.py` and verify on the installed versions (2026-12-02: 16 of 16 checks pass, live calls and Langfuse included, inside the container):
   - the custom retry predicate retries `InjectedTimeout` and `StructuredOutputError` but not a plain `ValueError`;
   - after retries run out, an error handler returning `Command(goto="escalate")` routes to `escalate`, and the failed node's normal successor never runs;
@@ -330,7 +330,7 @@ Follow the lab's order: connect two agents, add tracing, confirm a clear trace, 
 
 - [x] `scripts/cost_report.py` reads the JSONL records and writes `report/generated/cost_table.tex` (included in section 6) and a terminal summary. Numbers go straight from traces into the report, never typed by hand.
 - [x] Per case: model, dated pricing source, per-call tokens, cost labeled measured or unknown (an attempt that ended without reporting usage makes the case cost a lower bound), and end-to-end latency; plus mean and range across the three cases.
-- [ ] Cross-check against Langfuse and explain any difference.
+- [x] Cross-check against Langfuse and explain any difference.
 - [ ] Write the analysis in section 6: compare the measured numbers with stated assumed budgets for a real-time and an overnight batch use case, name the bottleneck, give a specific conclusion, and note that three samples don't establish production percentiles.
 
 **Exit gate:** reproducible numbers and a justified conclusion.
@@ -434,7 +434,7 @@ An integration test asserts that `recommendation` never runs after a failed risk
 | Observability | Required trace fields present; failed attempts recorded | Usage completeness; no token double-counting |
 | Live model | Three cases with expected outcomes | Additional edge cases |
 
-CI is offline and deterministic. Live-model tests are marked `llm` and run manually.
+CI runs the offline, deterministic tests on every push and pull request. Live-model tests are marked `llm`; CI runs them only after a merge to main (the `live-evals` job, with the Foundry key and resource as repository secrets), and they can also be run manually.
 
 ## 10. Definition of done
 
