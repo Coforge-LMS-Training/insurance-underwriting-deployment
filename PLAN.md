@@ -328,8 +328,8 @@ Follow the lab's order: connect two agents, add tracing, confirm a clear trace, 
 
 ### Phase 4 — Part 4: Cost and latency budgeting
 
-- [ ] `scripts/cost_report.py` reads the JSONL records and writes `report/generated/cost_table.tex` (included in section 6) and a terminal summary. Numbers go straight from traces into the report, never typed by hand.
-- [ ] Per case: model, dated pricing source, per-call tokens, cost labeled measured, estimated or unknown, and end-to-end latency; plus mean and range across the three cases.
+- [x] `scripts/cost_report.py` reads the JSONL records and writes `report/generated/cost_table.tex` (included in section 6) and a terminal summary. Numbers go straight from traces into the report, never typed by hand.
+- [x] Per case: model, dated pricing source, per-call tokens, cost labeled measured or unknown (an attempt that ended without reporting usage makes the case cost a lower bound), and end-to-end latency; plus mean and range across the three cases.
 - [ ] Cross-check against Langfuse and explain any difference.
 - [ ] Write the analysis in section 6: compare the measured numbers with stated assumed budgets for a real-time and an overnight batch use case, name the bottleneck, give a specific conclusion, and note that three samples don't establish production percentiles.
 
@@ -380,7 +380,7 @@ One JSONL record per agent attempt, plus a run-level summary. Monotonic clocks f
 | `input`, `output` | Business data in and out; null output on failure |
 | `prompt_version`, `usage` | The prompt used, and one `ModelUsage` (model, input and output tokens, cache counts) per model call. An empty list means no call reported usage: the stage made none, or its call was cancelled (cost unknown, not zero) |
 | `error_type`, `error_message`, `retryable` | Failure diagnosis |
-| (cost) | Not stored per record: `cost_report.py` prices each `usage` entry by its model, so prices live in one place, and labels each cost `measured`, `estimated` or `unknown` |
+| (cost) | Not stored per record: `cost_report.py` prices each `usage` entry by its model, so prices live in one place, and labels each cost `measured` (every call reported its tokens) or `unknown` (an attempt ended without reporting them) |
 
 **Langfuse.** One trace per run: `Tracer.trace_run` opens a root observation named after the case, each agent attempt is an `agent` observation with its business input and output, and Langfuse's LangChain handler, attached to the chat model in the model factory, adds the model call as a `generation` with its tokens underneath. Attaching the handler to the model, not to the graph's run config, keeps LangGraph's and LangChain's internal steps out of the trace; `should_export_span=is_langfuse_span` drops the Anthropic SDK's duplicate OpenTelemetry span.
 
