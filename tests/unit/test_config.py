@@ -1,7 +1,7 @@
 import pytest
 
 from underwriting.config import Settings
-from underwriting.resilience import ConfigurationError
+from underwriting.errors import ConfigurationError
 
 CREDENTIALS = {"ANTHROPIC_FOUNDRY_API_KEY": "key", "ANTHROPIC_FOUNDRY_RESOURCE": "resource"}
 SENTINEL_KEY = "sk-SENTINEL-0123456789"

@@ -2,7 +2,7 @@ import pytest
 from langgraph.errors import NodeTimeoutError
 from pydantic import BaseModel, ValidationError
 
-from underwriting.resilience import (
+from underwriting.errors import (
     ConfigurationError,
     InjectedTimeout,
     ModelRequestError,

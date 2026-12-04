@@ -26,10 +26,10 @@ from tests.integration.cases import (
     run,
     state,
 )
+from underwriting.errors import ModelRequestError
 from underwriting.graph import build_graph
 from underwriting.models import ModelUsage
 from underwriting.observability import AttemptRecord, Tracer
-from underwriting.resilience import ModelRequestError
 from underwriting.schemas import Application
 from underwriting.service import RunResult
 

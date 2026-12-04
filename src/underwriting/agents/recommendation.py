@@ -4,9 +4,9 @@ import json
 import re
 from pathlib import Path
 
+from underwriting.errors import StructuredOutputError
 from underwriting.models import ModelAdapter, Prompt, UsageSink
 from underwriting.policy import Policy
-from underwriting.resilience import StructuredOutputError
 from underwriting.schemas import (
     EnrichmentData,
     InformationRequest,

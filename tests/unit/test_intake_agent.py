@@ -8,9 +8,9 @@ from dotenv import load_dotenv
 from tests.fakes import ScriptedAdapter
 from underwriting.agents.intake import intake_agent
 from underwriting.config import Settings
+from underwriting.errors import StructuredOutputError
 from underwriting.models import ModelAdapter, build_model_adapter
 from underwriting.policy import Policy, load_policy
-from underwriting.resilience import StructuredOutputError
 from underwriting.schemas import (
     Application,
     Finding,

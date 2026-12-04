@@ -197,13 +197,13 @@ underwriting-pipeline/
 │   │   ├── risk_scoring.py
 │   │   └── recommendation.py
 │   ├── prompts/
-│   ├── providers.py
+│   ├── records.py             # external property and claims records
 │   ├── models/                # model adapters; agents see only ModelAdapter, Prompt, ModelUsage
 │   │   ├── base.py            # the ModelAdapter interface and its types
 │   │   ├── foundry.py         # Claude in Foundry adapter, error translation, build_model_adapter
 │   │   └── fallback.py        # primary, then fallback when the primary is unavailable
 │   ├── policy.py              # loads and validates policy_v1.json
-│   ├── resilience.py          # error types and retry predicate
+│   ├── errors.py              # error types and retry predicate
 │   ├── graph.py
 │   ├── service.py
 │   ├── observability.py
@@ -410,7 +410,7 @@ Starting configuration: 3 attempts total, 1-second initial interval, exponential
 | Authentication or configuration error | No retry; handler re-raises; service records a technical failure |
 | Programming or persistence error | No retry; handler re-raises; never reported as a decision or a saved referral |
 
-**Retry predicate.** LangGraph's default `retry_on` doesn't retry `ValueError` or `OSError` subclasses, which include Pydantic's `ValidationError` and the built-in `TimeoutError`. `resilience.py` defines `RetryableStageError` with subclasses `InjectedTimeout`, `StructuredOutputError` and `ModelUnavailableError`, and an explicit predicate that retries those and `NodeTimeoutError`. Model adapters translate provider exceptions (classes confirmed in Phase 0) into these types, so the predicate doesn't import any provider SDK; `ModelRequestError` is never retried.
+**Retry predicate.** LangGraph's default `retry_on` doesn't retry `ValueError` or `OSError` subclasses, which include Pydantic's `ValidationError` and the built-in `TimeoutError`. `errors.py` defines `RetryableStageError` with subclasses `InjectedTimeout`, `StructuredOutputError` and `ModelUnavailableError`, and an explicit predicate that retries those and `NodeTimeoutError`. Model adapters translate provider exceptions (classes confirmed in Phase 0) into these types, so the predicate doesn't import any provider SDK; `ModelRequestError` is never retried.
 
 **Error handler.** Each LLM node shares one handler:
 

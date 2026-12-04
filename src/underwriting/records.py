@@ -1,4 +1,4 @@
-"""Data providers: where enrichment looks up a business's records.
+"""External records: the property and claims records enrichment looks up for a business.
 
 Enrichment depends on the `RecordsProvider` interface, so a real property-data or loss-run
 service could replace the mocked JSON file without changing the agent.
@@ -9,7 +9,7 @@ from typing import Protocol
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from underwriting.resilience import ConfigurationError
+from underwriting.errors import ConfigurationError
 from underwriting.schemas import ClaimsHistory, PropertyRecord
 
 DEFAULT_RECORDS_PATH = Path(__file__).resolve().parents[2] / "data" / "external_records.json"

@@ -23,8 +23,8 @@ from tests.integration.cases import (
     run,
     state,
 )
+from underwriting.errors import ModelRequestError, ModelUnavailableError
 from underwriting.graph import build_graph, checkpoint_serializer, open_checkpointer
-from underwriting.resilience import ModelRequestError, ModelUnavailableError
 from underwriting.schemas import StageFailure
 
 # Handoff: intake -> enrichment

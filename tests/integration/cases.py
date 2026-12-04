@@ -6,11 +6,11 @@ from langchain_core.runnables import RunnableConfig
 from pydantic import BaseModel
 
 from tests.fakes import BilledFailure, ScriptedAdapter
+from underwriting.errors import StructuredOutputError, build_retry_policy
 from underwriting.graph import CaseState, Dependencies, build_graph, open_checkpointer
 from underwriting.observability import AttemptRecord, Tracer
 from underwriting.policy import load_policy
-from underwriting.providers import ExternalRecords
-from underwriting.resilience import StructuredOutputError, build_retry_policy
+from underwriting.records import ExternalRecords
 from underwriting.schemas import (
     Claim,
     ClaimClassification,

@@ -9,7 +9,7 @@ from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, model_validator
 
-from underwriting.resilience import ConfigurationError
+from underwriting.errors import ConfigurationError
 
 Effort = Literal["low", "medium", "high", "xhigh", "max"]
 

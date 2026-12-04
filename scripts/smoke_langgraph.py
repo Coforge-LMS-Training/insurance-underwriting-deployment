@@ -35,9 +35,7 @@ from rich.console import Console
 from rich.table import Table
 
 from underwriting.config import Settings
-from underwriting.models import ModelUsage, Prompt, build_model_adapter
-from underwriting.models.foundry import build_foundry_adapter
-from underwriting.resilience import (
+from underwriting.errors import (
     ConfigurationError,
     InjectedTimeout,
     ModelRequestError,
@@ -46,6 +44,8 @@ from underwriting.resilience import (
     build_retry_policy,
     is_retryable,
 )
+from underwriting.models import ModelUsage, Prompt, build_model_adapter
+from underwriting.models.foundry import build_foundry_adapter
 
 FAST_RETRY = build_retry_policy(initial_interval=0.01)
 # USD per million tokens (input, output); platform.claude.com pricing, checked 2026-12-02.

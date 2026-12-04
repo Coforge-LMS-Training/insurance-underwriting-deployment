@@ -16,8 +16,8 @@ from tests.integration.cases import (
     model,
     process,
 )
+from underwriting.errors import ModelRequestError
 from underwriting.graph import build_graph, open_checkpointer
-from underwriting.resilience import ModelRequestError
 from underwriting.service import RunNotResumableError, RunResult, resume_run
 
 INCOMPLETE_APPLICATION = {**RAW_APPLICATION, "locations": None}

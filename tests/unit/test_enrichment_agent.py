@@ -8,10 +8,10 @@ from dotenv import load_dotenv
 from tests.fakes import ScriptedAdapter
 from underwriting.agents.enrichment import enrichment_agent
 from underwriting.config import Settings
+from underwriting.errors import StructuredOutputError
 from underwriting.models import ModelAdapter, build_model_adapter
 from underwriting.policy import Policy, load_policy
-from underwriting.providers import ExternalRecords
-from underwriting.resilience import StructuredOutputError
+from underwriting.records import ExternalRecords
 from underwriting.schemas import (
     Application,
     Claim,

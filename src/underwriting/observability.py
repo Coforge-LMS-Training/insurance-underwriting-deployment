@@ -17,8 +17,8 @@ from langfuse import Langfuse
 from langgraph.runtime import ExecutionInfo
 from pydantic import BaseModel, ConfigDict
 
+from underwriting.errors import is_retryable
 from underwriting.models import ModelUsage
-from underwriting.resilience import is_retryable
 
 
 class AttemptRecord(BaseModel):
