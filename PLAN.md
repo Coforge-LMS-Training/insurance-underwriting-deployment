@@ -319,6 +319,7 @@ Follow the lab's order: connect two agents, add tracing, confirm a clear trace, 
 - [x] Guardrail with normal business-referral behavior: a failed check forces a referral that lists what failed, never an escalation (2026-12-03: APP-001 to APP-003 live end with approve, refer, deny and no findings; APP-004 escalates after intake).
 - [x] `process_application(...)` and CLI: run a case by ID with a new `run_id`, write the result JSON, and print a readable trace: one panel per agent with received, produced, duration and tokens. Panels are compact by default (one line per field); `--full` prints the complete JSON.
 - [x] Happy-path, missing-prerequisite, guardrail, case isolation and checkpoint recovery tests (Section 9).
+- [x] Keep eight runnable examples: APP-001 to APP-004, APP-007, APP-011, APP-012 and APP-014. Verify the additional cases and test-only regressions through the service and graph with an injected fake model; capture `02-scenario-tests.png` for the report. Live interpretation remains to be evaluated.
 - [x] Run APP-001 to APP-003 against the live model and check against expectations (0 approve, 55 refer, 75 deny); run APP-004 and confirm it escalates after intake. Screenshot each CLI trace into `report/screenshots/`. (2026-12-03: `uv run underwriting run APP-001 APP-002 APP-003 APP-004` gives approve 0, refer 55, deny 75 and `ESC_INCOMPLETE_APPLICATION`; screenshots pending.)
 
 **Exit gate:** four-stage workflow works end to end on all three cases, with complete traces.

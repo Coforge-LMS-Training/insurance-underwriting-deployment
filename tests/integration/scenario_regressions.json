@@ -1,0 +1,295 @@
+{
+  "cases": {
+    "APP-005": {
+      "application": {
+        "case_id": "APP-005",
+        "submitted_on": "2026-12-01",
+        "business_id": "BUS-005",
+        "business_name": "Maple Hearth Pizzeria",
+        "business_class": "full_service_restaurant",
+        "locations": 1,
+        "annual_revenue": 980000,
+        "years_in_business": 6,
+        "alcohol_sales_pct": 20,
+        "property_coverage_requested": 220000,
+        "liability_coverage_requested": 1000000,
+        "solid_fuel_cooking": true,
+        "high_volume_cooking": false,
+        "fire_suppression_present": true,
+        "hood_cleaning_interval_months": 6,
+        "prior_claims_last_3_years": 0,
+        "business_description": "Neighborhood pizzeria with a wood-fired oven, beer and wine service, and a wet chemical hood suppression system."
+      },
+      "expected_outcome": {
+        "status": "decided",
+        "decision": "refer",
+        "score_min": 30,
+        "score_max": 35,
+        "uncertainty_reason": "UNC_SPRINKLER_STATUS"
+      },
+      "notes": "Alcohol 5, solid fuel 10 and hood cleaning 15 make 30 confirmed points. Sprinkler status is missing and PPC 3 does not establish weak protection, so the range is 30-35 and crosses the approve/refer boundary."
+    },
+    "APP-006": {
+      "application": {
+        "case_id": "APP-006",
+        "submitted_on": "2026-12-01",
+        "business_id": "BUS-006",
+        "business_name": "Station Road Diner",
+        "business_class": "limited_service_restaurant",
+        "locations": 1,
+        "annual_revenue": 470000,
+        "years_in_business": 9,
+        "alcohol_sales_pct": 0,
+        "property_coverage_requested": 140000,
+        "liability_coverage_requested": 1000000,
+        "solid_fuel_cooking": false,
+        "high_volume_cooking": false,
+        "fire_suppression_present": false,
+        "hood_cleaning_interval_months": 6,
+        "prior_claims_last_3_years": 0,
+        "business_description": "A neighborhood diner using an electric cooking line under a commercial hood."
+      },
+      "expected_outcome": {
+        "status": "decided",
+        "decision": "deny",
+        "score_min": 0,
+        "score_max": 0,
+        "knockouts": [
+          "KO_NO_FIRE_SUPPRESSION"
+        ]
+      },
+      "notes": "No hood suppression is a knockout even though all six risk rules score zero."
+    },
+    "APP-008": {
+      "application": {
+        "case_id": "APP-008",
+        "submitted_on": "2026-12-01",
+        "business_id": "BUS-008",
+        "business_name": "Riverside Brunch House",
+        "business_class": "cafe",
+        "locations": 1,
+        "annual_revenue": 820000,
+        "years_in_business": 10,
+        "alcohol_sales_pct": 0,
+        "property_coverage_requested": 200000,
+        "liability_coverage_requested": 1000000,
+        "solid_fuel_cooking": false,
+        "high_volume_cooking": false,
+        "fire_suppression_present": true,
+        "hood_cleaning_interval_months": 6,
+        "prior_claims_last_3_years": 2,
+        "business_description": "Breakfast and lunch café with electric ovens and a wet chemical hood suppression system."
+      },
+      "expected_outcome": {
+        "status": "decided",
+        "decision": "approve",
+        "score_min": 30,
+        "score_max": 30,
+        "claims_in_lookback": [
+          "CLM-008-01",
+          "CLM-008-02"
+        ]
+      },
+      "notes": "A cooking fire on the first day of the three-year lookback counts 20 and a later theft counts 10. A claim one day earlier and a claim after submission do not count. Score 30 is the top of the approve band."
+    },
+    "APP-009": {
+      "application": {
+        "case_id": "APP-009",
+        "submitted_on": "2026-12-01",
+        "business_id": "BUS-009",
+        "business_name": "Oak Lane Bistro",
+        "business_class": "full_service_restaurant",
+        "locations": 1,
+        "annual_revenue": 910000,
+        "years_in_business": 8,
+        "alcohol_sales_pct": 0,
+        "property_coverage_requested": 210000,
+        "liability_coverage_requested": 1000000,
+        "solid_fuel_cooking": false,
+        "high_volume_cooking": false,
+        "fire_suppression_present": true,
+        "hood_cleaning_interval_months": 6,
+        "prior_claims_last_3_years": 2,
+        "business_description": "Bistro with an electric cooking line and a wet chemical hood suppression system."
+      },
+      "expected_outcome": {
+        "status": "decided",
+        "decision": "refer",
+        "score_min": 30,
+        "score_max": 40,
+        "uncertainty_reason": "UNC_CLAIM_CAUSE",
+        "uncertain_claim": "CLM-009-02"
+      },
+      "notes": "A known cooking fire scores 20. A generic fire claim with no description cannot be classified and contributes 10-20 points, producing a 30-40 range that crosses the approve/refer boundary."
+    },
+    "APP-010": {
+      "application": {
+        "case_id": "APP-010",
+        "submitted_on": "2026-12-01",
+        "business_id": "BUS-010",
+        "business_name": "Garden Table Café",
+        "business_class": "cafe",
+        "locations": 1,
+        "annual_revenue": 610000,
+        "years_in_business": 7,
+        "alcohol_sales_pct": 0,
+        "property_coverage_requested": 160000,
+        "liability_coverage_requested": 1000000,
+        "solid_fuel_cooking": false,
+        "high_volume_cooking": false,
+        "fire_suppression_present": true,
+        "hood_cleaning_interval_months": 6,
+        "prior_claims_last_3_years": 0,
+        "business_description": "Café serving breakfast and lunch with electric ovens and a wet chemical hood suppression system."
+      },
+      "expected_outcome": {
+        "status": "decided",
+        "decision": "refer",
+        "score_min": 10,
+        "score_max": 10,
+        "referral_triggers": [
+          "RT_RECORDS_DISCREPANCY"
+        ]
+      },
+      "notes": "The application declares no prior claims, but the history contains one theft in the lookback period. The 10-point score is in the approve band, yet the records discrepancy requires referral."
+    },
+    "APP-013": {
+      "application": {
+        "case_id": "APP-013",
+        "submitted_on": "2026-12-01",
+        "business_id": "BUS-013",
+        "business_name": "Copper Room Supper Club",
+        "business_class": "full_service_restaurant",
+        "locations": 1,
+        "annual_revenue": 1430000,
+        "years_in_business": 6,
+        "alcohol_sales_pct": 51,
+        "property_coverage_requested": 260000,
+        "liability_coverage_requested": 1000000,
+        "solid_fuel_cooking": false,
+        "high_volume_cooking": false,
+        "fire_suppression_present": true,
+        "hood_cleaning_interval_months": 6,
+        "prior_claims_last_3_years": 0,
+        "business_description": "A restaurant and cocktail lounge with dinner service and a DJ with dancing on Saturday nights. The kitchen uses electric equipment."
+      },
+      "expected_outcome": {
+        "status": "decided",
+        "decision": "deny",
+        "score_min": 0,
+        "score_max": 0,
+        "knockouts": [
+          "KO_ALCOHOL_OVER_50"
+        ],
+        "referral_triggers": [
+          "RT_APPLICATION_INCONSISTENCY"
+        ]
+      },
+      "notes": "Alcohol above 50% is a knockout. If the model identifies the dancing, that referral trigger must not override the denial. The liquor scoring tiers stop at 50%, so this knockout case has zero liquor points."
+    }
+  },
+  "records": {
+    "property_records": {
+      "BUS-005": {
+        "record_id": "PROP-BUS-005",
+        "year_built": 1992,
+        "construction": "masonry_noncombustible",
+        "protection_class": 3
+      },
+      "BUS-006": {
+        "record_id": "PROP-BUS-006",
+        "sprinklered": true,
+        "protection_class": 3
+      },
+      "BUS-008": {
+        "record_id": "PROP-BUS-008",
+        "sprinklered": true,
+        "protection_class": 3
+      },
+      "BUS-009": {
+        "record_id": "PROP-BUS-009",
+        "sprinklered": true,
+        "protection_class": 3
+      },
+      "BUS-010": {
+        "record_id": "PROP-BUS-010",
+        "sprinklered": true,
+        "protection_class": 3
+      },
+      "BUS-013": {
+        "record_id": "PROP-BUS-013",
+        "sprinklered": true,
+        "protection_class": 2
+      }
+    },
+    "claims_history": {
+      "BUS-005": {
+        "record_id": "LOSS-BUS-005",
+        "claims": []
+      },
+      "BUS-006": {
+        "record_id": "LOSS-BUS-006",
+        "claims": []
+      },
+      "BUS-008": {
+        "record_id": "LOSS-BUS-008",
+        "claims": [
+          {
+            "claim_id": "CLM-008-01",
+            "date_of_loss": "2023-12-01",
+            "cause_code": "FIRE-COOKING",
+            "description": "A cooking fire was extinguished by the hood suppression system."
+          },
+          {
+            "claim_id": "CLM-008-02",
+            "date_of_loss": "2025-07-14",
+            "cause_code": "THEFT",
+            "description": "A theft was reported after a break-in."
+          },
+          {
+            "claim_id": "CLM-008-03",
+            "date_of_loss": "2023-11-30",
+            "cause_code": "THEFT",
+            "description": "An earlier theft was reported."
+          },
+          {
+            "claim_id": "CLM-008-04",
+            "date_of_loss": "2026-12-02",
+            "cause_code": "THEFT",
+            "description": "A theft was reported after the application date."
+          }
+        ]
+      },
+      "BUS-009": {
+        "record_id": "LOSS-BUS-009",
+        "claims": [
+          {
+            "claim_id": "CLM-009-01",
+            "date_of_loss": "2024-05-01",
+            "cause_code": "FIRE-COOKING"
+          },
+          {
+            "claim_id": "CLM-009-02",
+            "date_of_loss": "2025-08-01",
+            "cause_code": "FIRE-OTHER"
+          }
+        ]
+      },
+      "BUS-010": {
+        "record_id": "LOSS-BUS-010",
+        "claims": [
+          {
+            "claim_id": "CLM-010-01",
+            "date_of_loss": "2025-06-20",
+            "cause_code": "THEFT",
+            "description": "A theft was reported after a break-in."
+          }
+        ]
+      },
+      "BUS-013": {
+        "record_id": "LOSS-BUS-013",
+        "claims": []
+      }
+    }
+  }
+}

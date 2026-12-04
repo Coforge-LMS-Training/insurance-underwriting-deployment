@@ -28,6 +28,26 @@
       "construction": "frame",
       "sprinklered": true,
       "protection_class": 5
+    },
+    "BUS-007": {
+      "record_id": "PROP-BUS-007",
+      "sprinklered": true,
+      "protection_class": 3
+    },
+    "BUS-011": {
+      "record_id": "PROP-BUS-011",
+      "sprinklered": true,
+      "protection_class": 4
+    },
+    "BUS-012": {
+      "record_id": "PROP-BUS-012",
+      "sprinklered": true,
+      "protection_class": 3
+    },
+    "BUS-014": {
+      "record_id": "PROP-BUS-014",
+      "sprinklered": true,
+      "protection_class": 4
     }
   },
   "claims_history": {
@@ -63,6 +83,38 @@
     },
     "BUS-004": {
       "record_id": "LOSS-BUS-004",
+      "claims": []
+    },
+    "BUS-011": {
+      "record_id": "LOSS-BUS-011",
+      "claims": [
+        {
+          "claim_id": "CLM-011-01",
+          "date_of_loss": "2024-03-15",
+          "cause_code": "FIRE-COOKING",
+          "description": "A fire started on the cooking line and the hood suppression system discharged."
+        },
+        {
+          "claim_id": "CLM-011-02",
+          "date_of_loss": "2025-09-08",
+          "cause_code": "FIRE-OTHER",
+          "description": "Smoke was noticed near the back prep area. Cooking equipment was nearby, but the adjuster could not establish where the fire started or whether the equipment was involved."
+        }
+      ]
+    },
+    "BUS-012": {
+      "record_id": "LOSS-BUS-012",
+      "claims": [
+        {
+          "claim_id": "CLM-012-01",
+          "date_of_loss": "2024-04-18",
+          "cause_code": "FIRE-COOKING",
+          "description": "A fryer fire damaged the hood. At the time of the loss, no automatic suppression system was installed over the cooking line; the owner reported arranging an upgrade afterward."
+        }
+      ]
+    },
+    "BUS-014": {
+      "record_id": "LOSS-BUS-014",
       "claims": []
     }
   }

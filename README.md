@@ -53,6 +53,7 @@ as secrets and never printed.
 
 ```bash
 uv run underwriting run APP-001 APP-002 APP-003 APP-004   # run cases, each with a new run_id
+uv run underwriting run APP-007 APP-011 APP-012 APP-014 --full
 uv run underwriting run APP-002 --full                    # print each agent's input and output in full
 uv run underwriting resume APP-002 <run_id>               # finish a run stopped by a technical failure
 ```
@@ -68,6 +69,26 @@ reason. The sample cases and their expected outcomes:
 | APP-002 | Refer, score 55 |
 | APP-003 | Deny, score 75 |
 | APP-004 | Escalated after intake: `ESC_INCOMPLETE_APPLICATION` (three required fields missing) |
+| APP-007 | Escalated after enrichment: `ESC_MISSING_RECORDS` (no claims history) |
+| APP-011 | Desired: refer, score 30–40; a fire report mentions nearby equipment but does not establish the cause |
+| APP-012 | Desired: refer, score 20; the loss history describes missing suppression at the time, while the application reports a later upgrade |
+| APP-014 | Desired: approve, score 0; third-party delivery, seated music and nonalcoholic beer should not be treated as listed referral triggers |
+
+These eight cases are synthetic examples in `data/applications.json` and
+`data/external_records.json`. Their expectations follow the policy; a live model's findings and
+memo can vary. The case IDs are kept stable so existing saved results remain identifiable. To
+exercise these and additional test-only regression scenarios deterministically without credentials:
+
+```bash
+uv run pytest tests/integration/test_scenarios.py -q
+```
+
+That test uses the real service, graph, policy and records, but fakes the model responses. It
+therefore checks the workflow and business outcomes, not how accurately a live model reads text.
+For APP-011, APP-012 and APP-014, inspect the live trace's findings, classifications and quotes as well as the
+decision. In particular, a verbatim quote proves that text exists in the record; it does not prove
+that the text supports the model's interpretation. Treat unexpected interpretations as evaluation
+failures to investigate, even if the pipeline accepts the quote.
 
 Each run writes:
 
