@@ -126,7 +126,7 @@ async def test_graph_enrichment_referral_trigger_reaches_recommendation():
 async def test_graph_transient_recommendation_failure_recovers(memo_failure):
     final = await run(model(INTAKE_OK, ENRICHMENT_OK, SCORING_OK, memo_failure, MEMO_OK))
 
-    assert final["proposed_recommendation"].headline == f"Refer: {MEMO_OK.summary}"
+    assert final["proposed_recommendation"].memo == MEMO_OK
 
 
 @pytest.mark.parametrize(

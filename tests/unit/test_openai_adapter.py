@@ -102,6 +102,24 @@ async def test_openai_adapter_output_limit_with_complete_json_raises_structured_
     assert isinstance(await _error(settings, fake_openai), StructuredOutputError)
 
 
+async def test_openai_adapter_response_without_usage_raises_structured_output_error(
+    settings, fake_openai
+):
+    fake_openai.body = openai_response('{"answer": 4}', usage=False)
+
+    assert isinstance(await _error(settings, fake_openai), StructuredOutputError)
+
+
+async def test_openai_adapter_response_without_usage_records_the_call_with_unknown_tokens(
+    settings, fake_openai
+):
+    fake_openai.body = openai_response('{"answer": 4}', usage=False)
+
+    usage = await _usage_of_failed_call(settings, fake_openai)
+
+    assert usage == [ModelUsage(model="gpt-4o", input_tokens=None, output_tokens=None)]
+
+
 async def test_openai_adapter_refusal_raises_structured_output_error(settings, fake_openai):
     fake_openai.body = openai_response("I can't help with that.", refusal=True)
 

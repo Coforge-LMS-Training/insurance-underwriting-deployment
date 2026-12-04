@@ -76,12 +76,13 @@ SCORING_OK = ScoringReasoning(
 DUCT_FIRE_POINT = MemoPoint(
     text="CLM-002-01 started in the exhaust duct serving the wood-burning oven.",
     codes=["PRIOR_LOSSES"],
+    source_ids=[],
 )
 MEMO_OK = Memo(
     summary="Wood-fired trattoria whose prior duct fire and hood cleaning drive the score.",
     points=[DUCT_FIRE_POINT],
 )
-# Breaks the memo contract: code, not the model, writes the decision into the headline.
+# Breaks the memo contract: the summary may not name a decision; code decides.
 MEMO_NAMES_A_DECISION = Memo(
     summary="Refer this trattoria for its prior duct fire.", points=[DUCT_FIRE_POINT]
 )
@@ -150,6 +151,7 @@ async def process(
     *,
     raw_application: dict = RAW_APPLICATION,
     run_id: str | None = "run-1",
+    records: ExternalRecords = RECORDS,
     attempts: list[AttemptRecord] | None = None,
     tracer: Tracer | None = None,
 ) -> RunResult:
@@ -159,7 +161,7 @@ async def process(
             "APP-002",
             raw_application,
             graph=build_graph(retry_policy=FAST_RETRY, node_timeout_s=5, checkpointer=checkpointer),
-            deps=dependencies(scripted, attempts=attempts, tracer=tracer),
+            deps=dependencies(scripted, records=records, attempts=attempts, tracer=tracer),
             results_dir=tmp_path / "results",
             run_id=run_id,
         )

@@ -177,20 +177,21 @@ def _fault_notice(settings: Settings, case_id: str) -> str:
 def _print(
     console: Console, result: RunResult, attempts: Sequence[AttemptRecord], *, full: bool
 ) -> None:
-    run_attempts = [a for a in attempts if a.run_id == result.run_id]
-    console.print(render_run(result, run_attempts, full=full))
+    console.print(render_run(result, attempts, full=full))
     console.print(f"Saved {result_path(RESULTS_DIR, result.case_id, result.run_id)}\n")
 
 
 def render_run(
     result: RunResult, attempts: Sequence[AttemptRecord], *, full: bool = False
 ) -> RenderableType:
-    """One panel per agent attempt, in order, then the run's outcome.
+    """One panel per agent attempt of this run, in order, then the run's outcome.
 
     Compact by default: each field the agent received or produced on one line, cut at the
     panel's edge. The complete data is in the JSONL records, the result file and Langfuse.
     """
-    panels = (_attempt_panel(attempt, full=full) for attempt in attempts)
+    # A run ID is unique only within its case: the thread is {case_id}:{run_id}.
+    own = (a for a in attempts if (a.case_id, a.run_id) == (result.case_id, result.run_id))
+    panels = (_attempt_panel(attempt, full=full) for attempt in own)
     return Group(*panels, _outcome_panel(result))
 
 
@@ -254,6 +255,8 @@ def _outcome_panel(result: RunResult) -> Panel:
             ]
         else:
             lines.append(f"Headline: {proposal.headline}")
+        # Code checks what the memo cites, not whether the model's sentence is true.
+        lines.append(f"Summary (model-written, unverified): {proposal.memo.summary}")
         lines.append(f"Reasons: {', '.join(proposal.reason_codes) or 'none'}")
         lines += [f"Request: {request.request}" for request in proposal.information_requests]
         lines += [
@@ -261,6 +264,11 @@ def _outcome_panel(result: RunResult) -> Panel:
         ] or ["Guardrail: all checks passed"]
     else:
         lines.append(f"Escalated: {result.escalation_reason}")
+        lines += [
+            f"Application field {issue.field}: {issue.problem} ({issue.detail})"
+            for issue in result.validation_issues
+        ]
+        lines += [f"Missing record: {source}" for source in result.missing_sources]
         if result.failure is not None:
             failure = result.failure
             lines.append(f"Failed stage: {failure.stage} ({failure.error_type}: {failure.message})")

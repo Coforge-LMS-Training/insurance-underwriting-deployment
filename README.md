@@ -58,9 +58,9 @@ uv run underwriting resume APP-002 <run_id>               # finish a run stopped
 ```
 
 The command line prints one panel per agent attempt (what it received and produced, its duration
-and tokens) and then the outcome: the decision, headline, reason codes, information requests,
-guardrail result and score, or the escalation reason. The sample cases and their expected
-outcomes:
+and tokens) and then the outcome: the decision, headline, the model's summary (labelled
+unverified), reason codes, information requests, guardrail result and score, or the escalation
+reason. The sample cases and their expected outcomes:
 
 | Case | Expected outcome |
 |---|---|

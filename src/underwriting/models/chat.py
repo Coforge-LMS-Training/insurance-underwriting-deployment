@@ -63,9 +63,12 @@ class ChatModelAdapter:
             raise ModelRequestError(f"{type(error).__name__}: {error}") from error
 
         raw = result["raw"]
-        if not isinstance(raw, AIMessage) or raw.usage_metadata is None:
+        metadata = raw.usage_metadata if isinstance(raw, AIMessage) else None
+        if metadata is None:
+            # Billed like any response, so it is recorded, with its tokens unknown.
+            record_usage(self._unreported("response"))
             raise StructuredOutputError(f"{self.model} returned a response without usage")
-        record_usage(self._usage(raw.usage_metadata))
+        record_usage(self._usage(metadata))
 
         # LangChain's parser repairs truncated JSON, so its "parsed" result isn't used: a
         # cut-off answer must fail and be retried, not pass with its missing parts dropped.
@@ -91,7 +94,9 @@ class ChatModelAdapter:
             schema, method="json_schema", include_raw=True
         )
 
-    def _unreported(self, outcome: Literal["error_response", "no_response"]) -> ModelUsage:
+    def _unreported(
+        self, outcome: Literal["response", "error_response", "no_response"]
+    ) -> ModelUsage:
         return ModelUsage(model=self.model, outcome=outcome, input_tokens=None, output_tokens=None)
 
     def _usage(self, metadata: UsageMetadata) -> ModelUsage:

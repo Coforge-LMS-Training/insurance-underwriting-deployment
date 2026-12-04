@@ -219,6 +219,14 @@ def test_case_cost_injected_fault_without_usage_stays_measured():
     assert case_cost(_run(), attempts).label == "measured"
 
 
+def test_case_cost_response_without_reported_usage_is_unknown():
+    no_usage = ModelUsage(model="gpt-4o", input_tokens=None, output_tokens=None)
+
+    attempts = _retried_risk_scoring("error", [no_usage])
+
+    assert case_cost(_run(), attempts).label == "unknown"
+
+
 def test_case_cost_with_an_unreported_fallback_primary_call_is_unknown():
     assert case_cost(_run(), FALLBACK_RUN).label == "unknown"
 
@@ -257,6 +265,14 @@ def test_case_cost_lists_each_call_with_its_stage_attempt_and_model():
 
 def test_case_cost_ignores_another_runs_attempts():
     attempts = [*FULL_RUN, _attempt("intake", run_id="run-2")]  # a later run of the same case
+
+    cost = case_cost(_run(), attempts)
+
+    assert len(cost.calls) == 4
+
+
+def test_case_cost_ignores_another_cases_attempts_with_the_same_run_id():
+    attempts = [*FULL_RUN, _attempt("intake", case_id="APP-001")]
 
     cost = case_cost(_run(), attempts)
 

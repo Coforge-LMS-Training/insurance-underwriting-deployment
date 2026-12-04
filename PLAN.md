@@ -298,7 +298,7 @@ The lab names the functions: `intake_agent`, `enrichment_agent`, `risk_scoring_a
 - [x] `risk_scoring_agent`: knockouts, all six risk factors, `FIRE-OTHER` classification with quote verification, unclassified claim gives a 10/20 score range, boundary values.
 - [x] `recommendation_agent`: decision precedence, reason codes, information requests and memo. Cover a 30–35 referral with missing sprinkler status and a 65–75 denial with an unresolved loss.
 - [x] One test file per agent (`tests/unit/test_intake_agent.py` and so on), each with a hardcoded input and the expected business result from `DOMAIN.md` Section 7. Fake model responses in CI; one live-model run per agent (marked `llm`), since fakes don't show the LLM reasons well.
-- [ ] Screenshot each agent's passing test output into `report/screenshots/`.
+- [x] Screenshot each agent's passing test output into `report/screenshots/`.
 
 **Exit gate:** four agents callable and tested without LangGraph, Langfuse or network in unit tests.
 
@@ -319,7 +319,7 @@ Follow the lab's order: connect two agents, add tracing, confirm a clear trace, 
 - [x] Guardrail with normal business-referral behavior: a failed check forces a referral that lists what failed, never an escalation (2026-12-03: APP-001 to APP-003 live end with approve, refer, deny and no findings; APP-004 escalates after intake).
 - [x] `process_application(...)` and CLI: run a case by ID with a new `run_id`, write the result JSON, and print a readable trace: one panel per agent with received, produced, duration and tokens. Panels are compact by default (one line per field); `--full` prints the complete JSON.
 - [x] Happy-path, missing-prerequisite, guardrail, case isolation and checkpoint recovery tests (Section 9).
-- [ ] Run APP-001 to APP-003 against the live model and check against expectations (0 approve, 55 refer, 75 deny); run APP-004 and confirm it escalates after intake. Screenshot each CLI trace into `report/screenshots/`. (2026-12-03: `uv run underwriting run APP-001 APP-002 APP-003 APP-004` gives approve 0, refer 55, deny 75 and `ESC_INCOMPLETE_APPLICATION`; screenshots pending.)
+- [x] Run APP-001 to APP-003 against the live model and check against expectations (0 approve, 55 refer, 75 deny); run APP-004 and confirm it escalates after intake. Screenshot each CLI trace into `report/screenshots/`. (2026-12-03: `uv run underwriting run APP-001 APP-002 APP-003 APP-004` gives approve 0, refer 55, deny 75 and `ESC_INCOMPLETE_APPLICATION`; screenshots pending.)
 
 **Exit gate:** four-stage workflow works end to end on all three cases, with complete traces.
 
@@ -333,9 +333,9 @@ Follow the lab's order: connect two agents, add tracing, confirm a clear trace, 
 ### Phase 4 — Part 4: Cost and latency budgeting
 
 - [x] `scripts/cost_report.py` reads the JSONL records and writes `report/generated/cost_table.tex` (included in section 6) and a terminal summary. Numbers go straight from traces into the report, never typed by hand.
-- [x] Per case: model, dated pricing source, reported tokens, cost labeled measured or unknown, and end-to-end latency; plus mean and range across the three cases. The current completeness check has the fallback gap described below.
+- [x] Per case: model, dated pricing source, reported tokens, cost labeled measured or unknown, and end-to-end latency; plus mean and range across the three cases.
 - [x] Cross-check against Langfuse and explain any difference.
-- [ ] Record every provider call's deployment, outcome and nullable usage, including a failed primary followed by a successful fallback. A run with unreported usage is labeled unknown and its known cost is a lower bound; cover this case in the cost-report tests.
+- [x] Record every provider call's deployment, outcome and nullable usage, including a failed primary followed by a successful fallback. A run with unreported usage is labeled unknown and its known cost is a lower bound; cover this case in the cost-report tests.
 - [ ] Restore or recreate `assignment.md` as the evidence tracker before recording report evidence.
 - [ ] Write the analysis in section 6: compare the measured numbers with stated assumed budgets for a real-time and an overnight batch use case, name the bottleneck, give a specific conclusion, and note that three samples don't establish production percentiles.
 
@@ -352,8 +352,8 @@ Follow the lab's order: connect two agents, add tracing, confirm a clear trace, 
 - [x] Failed attempts recorded in JSONL; unavailable usage recorded as unknown, not zero.
 - [x] Non-retryable failures (authentication, configuration, programming errors) are not retried, are re-raised by the handler, and are recorded by the service as technical failures, not referrals; tested.
 - [x] Must-have failure tests (Section 9).
-- [ ] CLI runs of both modes, screenshotted into `report/screenshots/`: visible attempts with timing, escalation reason, final human-review status, no crash, and no recommendation produced in persistent mode.
-- [ ] Rerun the three normal cases; if behavior changed, refresh the cost report and mark affected report sections `stale`.
+- [x] CLI runs of both modes, screenshotted into `report/screenshots/`: visible attempts with timing, escalation reason, final human-review status, no crash, and no recommendation produced in persistent mode.
+- [x] Rerun the three normal cases; if behavior changed, refresh the cost report and mark affected report sections `stale`.
 
 **Exit gate:** normal workflow still correct; the failure demo retries then escalates; tests prove no recommendation runs after a failed risk assessment.
 
@@ -384,25 +384,29 @@ One JSONL record per agent attempt, plus a run-level summary. Monotonic clocks f
 | `case_id`, `run_id`, `thread_id`, `trace_id`, `stage`, `attempt` | Correlation; `attempt` from `runtime.execution_info.node_attempt` |
 | `started_at`, `ended_at`, `duration_ms`, `status` | Timing and outcome: `success`, `error` or `cancelled` |
 | `input`, `output` | Business data in and out; null output on failure |
-| `prompt_version`, `usage` | The prompt used, and one `ModelUsage` (model, input and output tokens, cache counts) per call that reported usage. An empty list means no call reported usage: the stage made none, or its call was cancelled. |
+| `prompt_version`, `usage` | The prompt used, and one `ModelUsage` (model, outcome, input and output tokens, cache counts) per model call. A call that reported no usage (no response, an error response, or a response without usage) has null token counts. An empty list means the stage made no call, or its call was cancelled before it ended. |
 | `error_type`, `error_message`, `retryable` | Failure diagnosis |
-| (cost) | Not stored per record: `cost_report.py` prices each `usage` entry by its model. The intended labels are `measured` when every call reported tokens and `unknown` when any call did not. The current implementation needs the Phase 4 fallback fix to support those labels reliably. |
+| (cost) | Not stored per record: `cost_report.py` prices each `usage` entry by its model. Labelled `measured` when every call reported tokens and `unknown` when any call did not; an unknown cost is the known lower bound. |
 
-**Cost completeness gap:** the current `usage` list contains only calls that reported usage. A successful fallback can hide an unreported primary call, so the current report can incorrectly label that run measured. Add the per-call record and cost-report check listed in Phase 4 before relying on measured labels for fallback runs.
+**Cost completeness:** a primary call that failed before the fallback answered stays in the attempt's `usage` with null token counts, so the run's cost is `unknown`, never measured from the fallback alone.
 
 **Langfuse.** One trace per run: `Tracer.trace_run` opens a root observation named after the case, each agent attempt is an `agent` observation with its business input and output, and Langfuse's LangChain handler, attached to the chat model in the model factory, adds the model call as a `generation` with its tokens underneath. Attaching the handler to the model, not to the graph's run config, keeps LangGraph's and LangChain's internal steps out of the trace; `should_export_span=is_langfuse_span` drops the Anthropic SDK's duplicate OpenTelemetry span.
 
 Write each record in a `finally` block: a node timeout cancels the coroutine with `asyncio.CancelledError`, which `except Exception` does not catch. Reaching the `finally` block isn't enough; the status must be classified explicitly. Catch `asyncio.CancelledError` separately, set `status="cancelled"`, and re-raise it. LangGraph then raises `NodeTimeoutError`, which the error handler records as the failure type. Unreported usage is unknown, not zero.
 
 ```text
-call_cost_usd   = (input_tokens × input_price + output_tokens × output_price) / 1,000,000
+call_cost_usd   = ((input_tokens − cache_read_tokens) × input_price
+                   + cache_read_tokens × cached_input_price
+                   + output_tokens × output_price) / 1,000,000
 case_cost_usd   = sum of call costs, including retries
 case_latency_ms = monotonic end − monotonic start (measured directly, not summed from spans)
+                  + for a resumed run, each earlier invocation's first-to-last checkpoint time
+                    (the waits between invocations are not counted)
 ```
 
-**Prompt caching is not enabled** (no `cache_control` in prompts), so this formula is complete. Every call records the cache creation and cache read counts from `usage_metadata.input_token_details`, and the cost report asserts they are zero. If caching is ever enabled, those categories need their own prices.
+**Prompt caching is not enabled for Claude** (no `cache_control` in prompts), so Claude calls report no cache tokens and have no cached price. OpenAI caches long prompts automatically, so the gpt-4o fallback can report cache reads, priced at its cached input rate. Every call records the cache creation and cache read counts from `usage_metadata.input_token_details`; the cost report rejects cache creation tokens, and cache reads for a model without a cached price, rather than pricing them wrongly.
 
-Usage from failed calls counts: a response that fails structured-output parsing is still billed, so its usage is recorded before the error is raised. Timed-out calls with no usage are reported as `unknown` cost.
+Usage from failed calls counts: a response that fails structured-output parsing is still billed, so its usage is recorded before the error is raised. A call with no usage (timed out, an error response, or a response that reported none) is recorded with null token counts, and the case's cost is `unknown`.
 
 The report shows per-case cost and latency, mean, range and the main bottleneck, compares them to stated assumed budgets, and names the changes that would alter the conclusion (for example, parallel enrichment lookups or a smaller model for intake).
 

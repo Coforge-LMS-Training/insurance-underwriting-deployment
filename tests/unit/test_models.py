@@ -331,6 +331,46 @@ def test_model_usage_with_only_one_token_count_is_invalid():
         ModelUsage(model="claude-opus-5", input_tokens=12, output_tokens=None)
 
 
+@pytest.mark.parametrize(
+    "counts",
+    [
+        {"input_tokens": -1, "output_tokens": 5},
+        {"input_tokens": 12, "output_tokens": -1},
+        {"input_tokens": 12, "output_tokens": 5, "cache_read_tokens": -1},
+        {"input_tokens": 12, "output_tokens": 5, "cache_creation_tokens": -1},
+    ],
+    ids=["input", "output", "cache_read", "cache_creation"],
+)
+def test_model_usage_negative_token_count_is_invalid(counts):
+    with pytest.raises(ValidationError):
+        ModelUsage(model="gpt-4o", **counts)
+
+
+@pytest.mark.parametrize(
+    "counts",
+    [
+        {"input_tokens": 10, "output_tokens": 0, "cache_read_tokens": 30},
+        {
+            "input_tokens": 10,
+            "output_tokens": 0,
+            "cache_read_tokens": 6,
+            "cache_creation_tokens": 6,
+        },
+        {"input_tokens": None, "output_tokens": None, "cache_read_tokens": 1},
+    ],
+    ids=["cache_read_above_input", "cache_reads_and_writes_above_input", "cache_without_input"],
+)
+def test_model_usage_more_cache_tokens_than_input_is_invalid(counts):
+    with pytest.raises(ValidationError):
+        ModelUsage(model="gpt-4o", **counts)
+
+
+def test_model_usage_every_input_token_read_from_cache_is_valid():
+    usage = ModelUsage(model="gpt-4o", input_tokens=30, output_tokens=0, cache_read_tokens=30)
+
+    assert usage.cache_read_tokens == 30
+
+
 def test_model_usage_failed_call_with_token_counts_is_invalid():
     with pytest.raises(ValidationError):
         ModelUsage(

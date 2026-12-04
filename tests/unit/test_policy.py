@@ -155,6 +155,10 @@ def test_policy_content_hash_changes_with_a_rule_weight(tmp_path):
             ("finding_categories", "enrichment", "categories", 0, "precondition"),
             "application.locations == 1",
         ),
+        (("escalation_reasons", 0, "id"), "ESC_RENAMED"),
+        (("escalation_reasons",), RAW_POLICY["escalation_reasons"][:-1]),
+        (("decision_precedence",), list(reversed(RAW_POLICY["decision_precedence"]))),
+        (("decision_precedence", 3), "Otherwise: approve."),
     ],
     ids=[
         "required_fields_differ_from_application_form",
@@ -181,6 +185,10 @@ def test_policy_content_hash_changes_with_a_rule_weight(tmp_path):
         "field_comparison_on_category_without_field",
         "intake_precondition_without_code",
         "enrichment_precondition_without_code",
+        "escalation_code_renamed",
+        "escalation_code_left_out",
+        "decision_precedence_reordered",
+        "decision_precedence_step_edited",
     ],
 )
 def test_load_policy_unsupported_content_raises_configuration_error(tmp_path, keys, value):

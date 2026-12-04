@@ -273,12 +273,16 @@ class RiskAssessment(_Contract):
 class MemoPoint(_Contract):
     text: Text
     codes: list[str]
+    # The source_id of each uncertainty reason the point covers, exactly as given; compared
+    # whole, because one ID can contain another (CLM-1 in CLM-1.2). Empty if it covers none.
+    source_ids: list[str]
 
 
 class Memo(_Contract):
     """The recommendation LLM's structured output: the underwriter memo (policy memo_contract).
 
-    The summary must not name a decision: code writes the decision into the headline.
+    The summary is the model's own wording, shown apart from the headline as unverified text;
+    it must not name a decision.
     """
 
     summary: Text
@@ -296,7 +300,8 @@ class ProposedRecommendation(_Contract):
     """The decision, reasons and requests, all chosen by code; the memo explains them."""
 
     decision: Literal["approve", "refer", "deny"]
-    # "Refer: <memo summary>", written by code so it can't contradict the decision.
+    # "Refer: score 55; PRIOR_LOSSES, ...", written by code from the decision, score and
+    # reason codes, so it can't contradict the decision.
     headline: Text
     reason_codes: list[str]
     uncertainty_reasons: list[UnknownInput]

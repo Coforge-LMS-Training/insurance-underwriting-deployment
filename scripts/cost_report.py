@@ -110,7 +110,8 @@ def call_cost_usd(usage: ModelUsage) -> float | None:
 
 def case_cost(run: RunResult, attempts: Sequence[AttemptRecord]) -> CaseCost:
     """The run's cost from its attempts, including failed ones, and its measured latency."""
-    own = [attempt for attempt in attempts if attempt.run_id == run.run_id]
+    # A run ID is unique only within its case: the thread is {case_id}:{run_id}.
+    own = [a for a in attempts if (a.case_id, a.run_id) == (run.case_id, run.run_id)]
     if not own:
         raise CostReportError(f"No attempt records for {run.case_id} run {run.run_id}")
     calls = [

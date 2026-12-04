@@ -74,8 +74,9 @@ def openai_response(
     incomplete_reason: str | None = None,
     refusal: bool = False,
     cached_tokens: int = 0,
+    usage: bool = True,
 ) -> dict:
-    """An OpenAI Responses API response, as the API returns it."""
+    """An OpenAI Responses API response, as the API returns it; `usage=False` omits its usage."""
     content = (
         {"type": "refusal", "refusal": text}
         if refusal
@@ -104,7 +105,9 @@ def openai_response(
             "output_tokens": 5,
             "output_tokens_details": {"reasoning_tokens": 0},
             "total_tokens": 17,
-        },
+        }
+        if usage
+        else None,
         "parallel_tool_calls": True,
         "tool_choice": "auto",
         "tools": [],
