@@ -41,6 +41,10 @@ class RunNotResumableError(RunRejectedError):
     """The run has no checkpoint with work left: it never ran, or it already finished."""
 
 
+class LegacyCheckpointError(RunNotResumableError):
+    """The run was checkpointed before policy hashes were recorded."""
+
+
 class PolicyMismatchError(RunNotResumableError):
     """The run started under a different policy version from the one loaded now."""
 
@@ -125,6 +129,11 @@ async def resume_run(
             if result_path(results_dir, case_id, run_id).exists():
                 raise RunNotResumableError(f"{case_id} run {run_id} has already finished")
             return await _recover_result(graph, config, results_dir)
+        if "policy_hash" not in latest.values:
+            raise LegacyCheckpointError(
+                f"{case_id} run {run_id} was checkpointed before policy hashes were recorded, so "
+                "the policy it ran under can't be verified; start a new run of the case"
+            )
         # The hash catches a policy edited without a new version number.
         started_under = (latest.values["policy_version"], latest.values.get("policy_hash"))
         if started_under != (deps.policy.policy_version, deps.policy.content_hash):

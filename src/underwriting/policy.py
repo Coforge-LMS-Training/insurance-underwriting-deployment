@@ -6,11 +6,12 @@ an unsupported policy fails before any case is processed.
 """
 
 import hashlib
+import json
 from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError, model_validator
 
 from underwriting.errors import ConfigurationError
 from underwriting.schemas import Application, Finding, RiskAssessment
@@ -194,11 +195,18 @@ class Policy(_PolicyModel):
     decision_bands: list[DecisionBand]
     uncertainty_reasons: dict[str, dict[str, str]]
     information_requests: dict[str, str]
+    _content_hash: str | None = PrivateAttr(default=None)
 
     @property
     def content_hash(self) -> str:
-        """SHA-256 of the policy's contents: tells apart two policies with one version number."""
-        return hashlib.sha256(self.model_dump_json().encode()).hexdigest()
+        """SHA-256 of the whole policy file, with key order and whitespace normalized.
+
+        Tells apart two policies with one version number, including an edit to a section this
+        model doesn't load (descriptions, notes, the memo contract). Set by `load_policy`.
+        """
+        if self._content_hash is None:
+            raise ConfigurationError("The policy has no content hash; load it with load_policy")
+        return self._content_hash
 
     def rule[R: BaseModel](self, kind: type[R]) -> R:
         """The policy's rule of type `kind`; the validator guarantees there is exactly one."""
@@ -322,6 +330,10 @@ def _check_category(category: FindingCategory) -> None:
 
 def load_policy(path: Path = DEFAULT_POLICY_PATH) -> Policy:
     try:
-        return Policy.model_validate_json(path.read_text(encoding="utf-8"))
+        text = path.read_text(encoding="utf-8")
+        policy = Policy.model_validate_json(text)
     except (OSError, ValidationError) as error:
         raise ConfigurationError(f"Invalid policy file {path}: {error}") from error
+    canonical = json.dumps(json.loads(text), sort_keys=True, separators=(",", ":"))
+    policy._content_hash = hashlib.sha256(canonical.encode()).hexdigest()
+    return policy

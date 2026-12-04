@@ -1,6 +1,7 @@
 """The service: the one entry point that runs a case, saves its result and resumes a stopped run."""
 
 import asyncio
+import json
 from datetime import UTC, datetime
 
 import pytest
@@ -16,15 +17,18 @@ from tests.integration.cases import (
     POLICY,
     RAW_APPLICATION,
     SCORING_OK,
+    config,
     dependencies,
     model,
     process,
+    state,
 )
 from underwriting.errors import ModelRequestError
 from underwriting.graph import build_graph, open_checkpointer
-from underwriting.policy import Policy
+from underwriting.policy import DEFAULT_POLICY_PATH, Policy, load_policy
 from underwriting.service import (
     CaseIdMismatchError,
+    LegacyCheckpointError,
     PolicyMismatchError,
     RunAlreadyExistsError,
     RunInProgressError,
@@ -36,12 +40,6 @@ from underwriting.service import (
 INCOMPLETE_APPLICATION = {**RAW_APPLICATION, "locations": None}
 # The application names a different case from the one the service was asked to run.
 MISMATCHED_APPLICATION = {**RAW_APPLICATION, "case_id": "APP-OTHER"}
-NEXT_POLICY = POLICY.model_copy(update={"policy_version": "v2"})
-# The same version number with different contents: an edit made without a new version.
-EDITED_POLICY = POLICY.model_copy(update={"score_cap": 90})
-OTHER_POLICIES = pytest.mark.parametrize(
-    "policy", [NEXT_POLICY, EDITED_POLICY], ids=["new_version", "same_version_edited"]
-)
 # A bad key or deployment: a technical failure, re-raised by the pipeline and never retried.
 REJECTED = ModelRequestError("unknown deployment")
 
@@ -63,6 +61,29 @@ async def _stop_at_risk_scoring(tmp_path) -> None:
     """Run 'run-1' until risk scoring's request is rejected, which stops the run."""
     with pytest.raises(ModelRequestError):
         await process(tmp_path, model(INTAKE_OK, ENRICHMENT_OK, REJECTED))
+
+
+@pytest.fixture(params=["new_version", "same_version_edited"])
+def other_policy(request, tmp_path) -> Policy:
+    """A policy other than the one a run started under."""
+    if request.param == "new_version":
+        return POLICY.model_copy(update={"policy_version": "v2"})
+    # The same version number, edited in a section the code doesn't load.
+    raw = json.loads(DEFAULT_POLICY_PATH.read_text())
+    raw["guardrail"]["forced_referral"] = "Edited without a new version."
+    path = tmp_path / "edited_policy.json"
+    path.write_text(json.dumps(raw))
+    return load_policy(path)
+
+
+async def _stop_legacy_run_at_risk_scoring(tmp_path) -> None:
+    """Like `_stop_at_risk_scoring`, for a run checkpointed before policy hashes were recorded."""
+    legacy_start = {key: value for key, value in state().items() if key != "policy_hash"}
+    scripted = model(INTAKE_OK, ENRICHMENT_OK, REJECTED)
+    async with open_checkpointer(tmp_path / "checkpoints.sqlite") as checkpointer:
+        graph = build_graph(retry_policy=FAST_RETRY, node_timeout_s=5, checkpointer=checkpointer)
+        with pytest.raises(ModelRequestError):
+            await graph.ainvoke(legacy_start, config(), context=dependencies(scripted))
 
 
 async def _finish_without_a_result_file(tmp_path) -> None:
@@ -312,20 +333,35 @@ async def test_service_resumed_run_writes_its_result_file(tmp_path):
     assert (tmp_path / "results" / "APP-002" / "run-1.json").exists()
 
 
-@OTHER_POLICIES
-async def test_service_resume_under_another_policy_is_rejected(tmp_path, policy):
+async def test_service_resume_under_another_policy_is_rejected(tmp_path, other_policy):
     await _stop_at_risk_scoring(tmp_path)
 
     with pytest.raises(PolicyMismatchError):
-        await _resume(tmp_path, model(SCORING_OK, MEMO_OK), policy=policy)
+        await _resume(tmp_path, model(SCORING_OK, MEMO_OK), policy=other_policy)
 
 
-@OTHER_POLICIES
-async def test_service_resume_under_another_policy_runs_no_agent(tmp_path, policy):
+async def test_service_resume_under_another_policy_runs_no_agent(tmp_path, other_policy):
     await _stop_at_risk_scoring(tmp_path)
     scripted = model(SCORING_OK, MEMO_OK)
 
-    await error_from(_resume(tmp_path, scripted, policy=policy))
+    await error_from(_resume(tmp_path, scripted, policy=other_policy))
+
+    assert scripted.prompts == []
+
+
+async def test_service_resume_of_a_run_without_a_policy_hash_is_rejected_as_legacy(tmp_path):
+    # Its policy can't be verified, so it isn't reported as a policy change.
+    await _stop_legacy_run_at_risk_scoring(tmp_path)
+
+    with pytest.raises(LegacyCheckpointError):
+        await _resume(tmp_path, model(SCORING_OK, MEMO_OK))
+
+
+async def test_service_resume_of_a_run_without_a_policy_hash_runs_no_agent(tmp_path):
+    await _stop_legacy_run_at_risk_scoring(tmp_path)
+    scripted = model(SCORING_OK, MEMO_OK)
+
+    await error_from(_resume(tmp_path, scripted))
 
     assert scripted.prompts == []
 

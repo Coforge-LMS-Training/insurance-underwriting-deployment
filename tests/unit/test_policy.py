@@ -52,6 +52,38 @@ def _policy_file(tmp_path: Path, keys: tuple, value: object) -> Path:
     return path
 
 
+# The content hash: which policy a run started under (resume compares it)
+
+
+def test_policy_content_hash_ignores_formatting_and_key_order(tmp_path):
+    path = tmp_path / "policy.json"
+    path.write_text(json.dumps(dict(reversed(RAW_POLICY.items())), indent=4))
+
+    assert load_policy(path).content_hash == load_policy().content_hash
+
+
+@pytest.mark.parametrize(
+    "keys, value",
+    [
+        (("rules", RULE_INDEX["PRIOR_LOSSES"], "description"), "Edited description."),
+        (("guardrail", "forced_referral"), "Edited guardrail."),
+        (("disclaimer",), "Edited disclaimer."),
+    ],
+    ids=["rule_description", "guardrail_section", "disclaimer"],
+)
+def test_policy_content_hash_changes_with_a_section_the_model_does_not_load(tmp_path, keys, value):
+    # The file is the policy: an edit anywhere in it is a different policy.
+    path = _policy_file(tmp_path, keys, value)
+
+    assert load_policy(path).content_hash != load_policy().content_hash
+
+
+def test_policy_content_hash_changes_with_a_rule_weight(tmp_path):
+    path = _policy_file(tmp_path, ("rules", RULE_INDEX["SOLID_FUEL_COOKING"], "points"), 15)
+
+    assert load_policy(path).content_hash != load_policy().content_hash
+
+
 @pytest.mark.parametrize(
     "keys, value",
     [
