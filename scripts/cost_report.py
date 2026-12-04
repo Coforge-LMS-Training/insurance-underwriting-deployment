@@ -19,14 +19,23 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from rich.console import Console
 from rich.table import Table
 
+from underwriting.errors import InjectedTimeout
 from underwriting.models import ModelUsage
 from underwriting.observability import AttemptRecord
 from underwriting.service import RunResult
 
-# USD per million tokens (input, output), keyed by the model (deployment) that answered.
+# USD per million tokens (input, output, cached input), keyed by the model that answered.
 # Foundry bills Anthropic's standard rates for a Global deployment; US Data Zone costs 1.1x.
-PRICES_PER_MTOK = {"claude-opus-5": (5.00, 25.00), "claude-sonnet-5": (2.00, 10.00)}
-PRICING_SOURCE = "platform.claude.com pricing, Claude in Microsoft Foundry, checked 2026-12-02"
+# Prompt caching is disabled for Claude, so it has no cached input price; OpenAI caches long
+# prompts on its own and bills the cached tokens at a lower rate.
+PRICES_PER_MTOK: dict[str, tuple[float, float, float | None]] = {
+    "claude-opus-5": (5.00, 25.00, None),
+    "gpt-4o": (2.50, 10.00, 1.25),
+}
+PRICING_SOURCE = (
+    "platform.claude.com pricing, Claude in Microsoft Foundry, checked 2026-12-02; "
+    "openai.com API pricing, checked 2026-12-04"
+)
 DEFAULT_CASES = ["APP-001", "APP-002", "APP-003"]
 ARTIFACTS = Path("artifacts")
 
@@ -79,24 +88,30 @@ class Summary(BaseModel):
 
 
 def call_cost_usd(usage: ModelUsage) -> float | None:
-    """(input_tokens x input price + output_tokens x output price) / 1,000,000 (PLAN.md §7).
+    """(uncached input x input price + cached input x cached price + output x output price)
+    / 1,000,000 (PLAN.md §7).
 
     None when the call reported no usage: its cost is unknown, not zero.
     """
-    if usage.cache_read_tokens or usage.cache_creation_tokens:
-        # Prompt caching is disabled; cache tokens would need their own prices.
-        raise CostReportError(f"{usage.model} reported cache tokens, which have no price here")
     if usage.model not in PRICES_PER_MTOK:
         raise CostReportError(f"No price for model {usage.model!r}; add it to PRICES_PER_MTOK")
+    input_price, output_price, cached_price = PRICES_PER_MTOK[usage.model]
+    if usage.cache_creation_tokens or (usage.cache_read_tokens and cached_price is None):
+        raise CostReportError(f"{usage.model} reported cache tokens, which have no price here")
     if usage.input_tokens is None or usage.output_tokens is None:
         return None
-    input_price, output_price = PRICES_PER_MTOK[usage.model]
-    return (usage.input_tokens * input_price + usage.output_tokens * output_price) / 1_000_000
+    cached = usage.cache_read_tokens
+    return (
+        (usage.input_tokens - cached) * input_price
+        + cached * (cached_price or 0)
+        + usage.output_tokens * output_price
+    ) / 1_000_000
 
 
 def case_cost(run: RunResult, attempts: Sequence[AttemptRecord]) -> CaseCost:
     """The run's cost from its attempts, including failed ones, and its measured latency."""
-    own = [attempt for attempt in attempts if attempt.run_id == run.run_id]
+    # A run ID is unique only within its case: the thread is {case_id}:{run_id}.
+    own = [a for a in attempts if (a.case_id, a.run_id) == (run.case_id, run.run_id)]
     if not own:
         raise CostReportError(f"No attempt records for {run.case_id} run {run.run_id}")
     calls = [
@@ -111,9 +126,13 @@ def case_cost(run: RunResult, attempts: Sequence[AttemptRecord]) -> CaseCost:
         for attempt in own
         for usage in attempt.usage
     ]
-    # A successful attempt without usage made no model call; a failed one may have.
+    # A successful attempt without usage made no model call; a failed one may have, unless
+    # its failure was injected, which is raised before any model is called.
     unreported = any(call.cost_usd is None for call in calls) or any(
-        attempt.status != "success" and not attempt.usage for attempt in own
+        attempt.status != "success"
+        and not attempt.usage
+        and attempt.error_type != InjectedTimeout.__name__
+        for attempt in own
     )
     return CaseCost(
         case_id=run.case_id,

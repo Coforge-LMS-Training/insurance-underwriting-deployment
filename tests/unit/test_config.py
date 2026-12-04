@@ -17,8 +17,23 @@ def test_settings_only_credentials_set_model_is_opus_5(default_settings):
     assert default_settings.model == "claude-opus-5"
 
 
-def test_settings_only_credentials_set_fallback_is_sonnet_5(default_settings):
-    assert default_settings.fallback_model == "claude-sonnet-5"
+def test_settings_only_credentials_set_fallback_is_gpt_4o(default_settings):
+    assert default_settings.fallback_model == "gpt-4o"
+
+
+def test_settings_openai_api_key_is_read_from_the_environment():
+    settings = Settings.from_env(CREDENTIALS | {"OPENAI_API_KEY": SENTINEL_KEY})
+
+    assert settings.require_openai_api_key() == SENTINEL_KEY
+
+
+def test_settings_without_openai_api_key_require_raises_configuration_error(default_settings):
+    with pytest.raises(ConfigurationError):
+        default_settings.require_openai_api_key()
+
+
+def test_settings_repr_hides_openai_api_key():
+    assert SENTINEL_KEY not in repr(Settings.from_env({"OPENAI_API_KEY": SENTINEL_KEY}))
 
 
 def test_settings_only_credentials_set_effort_is_medium(default_settings):
@@ -41,20 +56,34 @@ def test_settings_fallback_requests_outlast_node_timeout_raises_configuration_er
         Settings.from_env(env)
 
 
-def test_settings_no_fallback_one_request_inside_node_timeout_is_accepted():
-    settings = Settings(fallback_model=None, request_timeout_s=45, node_timeout_s=80)
-
-    assert settings.fallback_model is None
-
-
-def test_settings_no_fallback_request_equal_to_node_timeout_raises_value_error():
+def test_settings_primary_and_fallback_requests_equal_to_node_timeout_raise_value_error():
     with pytest.raises(ValueError):
-        Settings(fallback_model=None, request_timeout_s=60, node_timeout_s=60)
+        Settings(request_timeout_s=50, node_timeout_s=100)
 
 
-def test_settings_fallback_same_as_primary_raises_configuration_error():
+def test_settings_without_fault_mode_injects_no_fault(default_settings):
+    assert default_settings.fault_mode is None
+
+
+def test_settings_fault_mode_is_read_from_the_environment():
+    settings = Settings.from_env(CREDENTIALS | {"UNDERWRITING_FAULT_MODE": "persistent"})
+
+    assert settings.fault_mode == "persistent"
+
+
+def test_settings_transient_fault_fails_twice_by_default(default_settings):
+    # Two failed attempts out of three, so the third succeeds.
+    assert default_settings.fault_failures == 2
+
+
+def test_settings_unknown_fault_mode_raises_configuration_error():
     with pytest.raises(ConfigurationError):
-        Settings.from_env({"UNDERWRITING_FALLBACK_MODEL": "claude-opus-5"})
+        Settings.from_env(CREDENTIALS | {"UNDERWRITING_FAULT_MODE": "sometimes"})
+
+
+def test_settings_zero_fault_failures_raises_configuration_error():
+    with pytest.raises(ConfigurationError):
+        Settings.from_env(CREDENTIALS | {"UNDERWRITING_FAULT_FAILURES": "0"})
 
 
 def test_settings_unknown_effort_raises_configuration_error():

@@ -1,4 +1,4 @@
-"""Primary model first; a fallback model only when the primary is unavailable."""
+"""Primary model first; the fallback model only when the primary is unavailable."""
 
 from dataclasses import dataclass
 
@@ -10,12 +10,10 @@ from underwriting.models.base import ModelAdapter, Prompt, UsageSink
 
 @dataclass(frozen=True)
 class FallbackAdapter:
-    """A `ModelAdapter` that calls `fallback` when `primary` raises `ModelUnavailableError`.
+    """Calls `fallback` only when `primary` raises `ModelUnavailableError`.
 
-    Invalid output and rejected requests are not rescued: invalid output is retried on the
-    primary by LangGraph, and a bad key or deployment must surface rather than be hidden.
-    Each call reports its own usage, named by its model, so a failed primary call stays in
-    the cost (as unknown) and the fallback's is priced at the fallback's rate.
+    Invalid output is retried on the primary by LangGraph, and a rejected request (a bad key
+    or model) must surface rather than be hidden. Each call records its own usage.
     """
 
     primary: ModelAdapter

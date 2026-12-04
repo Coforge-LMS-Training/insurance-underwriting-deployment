@@ -228,4 +228,7 @@ artifacts/
 # Local only: the report, its screenshots and report.pdf are never uploaded
 report/
 
+# Local review notes
+/bugs.md
+
 AGENTS.md

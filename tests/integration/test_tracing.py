@@ -154,7 +154,7 @@ async def test_tracing_record_names_each_agents_prompt():
         "intake": "intake_v1",
         "enrichment": "enrichment_v2",
         "risk_scoring": "risk_scoring_v1",
-        "recommendation": "recommendation_v1",
+        "recommendation": "recommendation_v2",
     }
 
 
@@ -411,7 +411,7 @@ async def test_langfuse_agent_observation_names_its_prompt_version(langfuse):
         "intake_v1",
         "enrichment_v2",
         "risk_scoring_v1",
-        "recommendation_v1",
+        "recommendation_v2",
     ]
 
 

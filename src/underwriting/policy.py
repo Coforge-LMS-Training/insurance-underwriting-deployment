@@ -2,15 +2,18 @@
 
 Only the sections the agents use are typed; the loader ignores the others until an agent
 needs them. Loading also checks that the code supports everything the policy asks for, so
-an unsupported policy fails before any case is processed.
+an unsupported policy fails before any case is processed. Sections that state what the code
+does (escalation codes, decision precedence) are compared with it and must match exactly. The
+prose contracts (memo, guardrail) describe the code and aren't loaded.
 """
 
 import hashlib
+import json
 from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError, model_validator
 
 from underwriting.errors import ConfigurationError
 from underwriting.schemas import Application, Finding, RiskAssessment
@@ -21,6 +24,19 @@ DEFAULT_POLICY_PATH = Path(__file__).resolve().parents[2] / "data" / "policy_v1.
 # risk scoring needs the property record and the claims history.
 SUPPORTED_SOURCES = ("property_records", "claims_history")
 FIELD_COMPARISON = "application[field] != implied_value"
+
+# The escalation codes the graph sets (policy escalation_reasons).
+ESC_INCOMPLETE_APPLICATION = "ESC_INCOMPLETE_APPLICATION"
+ESC_MISSING_RECORDS = "ESC_MISSING_RECORDS"
+ESC_STAGE_FAILURE = "ESC_STAGE_FAILURE"
+ESCALATION_CODES = (ESC_INCOMPLETE_APPLICATION, ESC_MISSING_RECORDS, ESC_STAGE_FAILURE)
+# The steps Policy.decide implements, in order, as the policy states them.
+DECISION_PRECEDENCE = (
+    "Any knockout: deny.",
+    "score_min in the deny band: deny.",
+    "Any referral trigger, or requires_referral: refer.",
+    "Otherwise: the band of the score.",
+)
 
 # Code for each finding precondition in the policy, keyed by its exact text.
 PRECONDITIONS: dict[str, Callable[[Application, Finding], bool]] = {
@@ -180,6 +196,10 @@ class DecisionBand(_PolicyModel):
     max_inclusive: int
 
 
+class EscalationReason(_PolicyModel):
+    id: str
+
+
 class Policy(_PolicyModel):
     policy_id: str
     policy_version: str
@@ -188,17 +208,26 @@ class Policy(_PolicyModel):
     loss_lookback_years: int = Field(gt=0)
     knockouts: list[Knockout]
     referral_triggers: list[ReferralTrigger]
+    escalation_reasons: list[EscalationReason]
     finding_categories: FindingCategories
     rules: list[Rule]
     score_cap: int = Field(gt=0)
     decision_bands: list[DecisionBand]
     uncertainty_reasons: dict[str, dict[str, str]]
+    decision_precedence: list[str]
     information_requests: dict[str, str]
+    _content_hash: str | None = PrivateAttr(default=None)
 
     @property
     def content_hash(self) -> str:
-        """SHA-256 of the policy's contents: tells apart two policies with one version number."""
-        return hashlib.sha256(self.model_dump_json().encode()).hexdigest()
+        """SHA-256 of the whole policy file, with key order and whitespace normalized.
+
+        Tells apart two policies with one version number, including an edit to a section this
+        model doesn't load (descriptions, notes, the memo contract). Set by `load_policy`.
+        """
+        if self._content_hash is None:
+            raise ConfigurationError("The policy has no content hash; load it with load_policy")
+        return self._content_hash
 
     def rule[R: BaseModel](self, kind: type[R]) -> R:
         """The policy's rule of type `kind`; the validator guarantees there is exactly one."""
@@ -213,7 +242,7 @@ class Policy(_PolicyModel):
         )
 
     def decide(self, assessment: RiskAssessment, triggers: list[str]) -> str:
-        """The decision_precedence, in order; the recommendation and the guardrail share it."""
+        """DECISION_PRECEDENCE, in order; the recommendation and the guardrail share it."""
         if assessment.knockouts or self.band(assessment.score_min) == "deny":
             return "deny"
         if triggers or assessment.requires_referral:
@@ -227,6 +256,14 @@ class Policy(_PolicyModel):
 
         if sorted(self.required_inputs.required_sources) != sorted(SUPPORTED_SOURCES):
             raise ValueError(f"required_sources must be exactly {list(SUPPORTED_SOURCES)}")
+
+        # Code, not the policy, sets these, so an edit would otherwise change nothing.
+        if sorted(reason.id for reason in self.escalation_reasons) != sorted(ESCALATION_CODES):
+            raise ValueError(f"escalation_reasons must be exactly {list(ESCALATION_CODES)}")
+        if self.decision_precedence != list(DECISION_PRECEDENCE):
+            raise ValueError(
+                "decision_precedence differs from the precedence Policy.decide implements"
+            )
 
         stages = (self.finding_categories.intake, self.finding_categories.enrichment)
 
@@ -322,6 +359,10 @@ def _check_category(category: FindingCategory) -> None:
 
 def load_policy(path: Path = DEFAULT_POLICY_PATH) -> Policy:
     try:
-        return Policy.model_validate_json(path.read_text(encoding="utf-8"))
+        text = path.read_text(encoding="utf-8")
+        policy = Policy.model_validate_json(text)
     except (OSError, ValidationError) as error:
         raise ConfigurationError(f"Invalid policy file {path}: {error}") from error
+    canonical = json.dumps(json.loads(text), sort_keys=True, separators=(",", ":"))
+    policy._content_hash = hashlib.sha256(canonical.encode()).hexdigest()
+    return policy

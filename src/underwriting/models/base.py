@@ -5,9 +5,11 @@ SDK, so a provider can be swapped (or faked in tests) without touching any agent
 """
 
 from collections.abc import Callable
-from typing import Literal, Protocol, Self
+from typing import Annotated, Literal, Protocol, Self
 
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+type TokenCount = Annotated[int, Field(ge=0)]
 
 
 class Prompt(BaseModel):
@@ -22,10 +24,11 @@ class Prompt(BaseModel):
 class ModelUsage(BaseModel):
     """One model call: the model (deployment) it was sent to, its outcome and its tokens.
 
-    `input_tokens` includes any cache tokens, which are also reported separately; prompt
-    caching is disabled, so both cache counts are expected to be zero. Both token counts are
-    None when no usage came back: always for an error response or no response at all, which
-    may still have been billed, so the call's cost is unknown, not zero.
+    `input_tokens` includes any cache tokens, which are also reported separately. Prompt
+    caching is disabled for Claude; OpenAI caches long prompts on its own, so the fallback
+    may report cache reads. Both token counts are None when no usage came back: always for an
+    error response or no response at all, and for a response that reported none. Each may
+    still have been billed, so the call's cost is unknown, not zero.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -33,10 +36,10 @@ class ModelUsage(BaseModel):
     model: str
     # A default, so attempt records written before outcomes were recorded still load.
     outcome: Literal["response", "error_response", "no_response"] = "response"
-    input_tokens: int | None
-    output_tokens: int | None
-    cache_read_tokens: int = 0
-    cache_creation_tokens: int = 0
+    input_tokens: TokenCount | None
+    output_tokens: TokenCount | None
+    cache_read_tokens: TokenCount = 0
+    cache_creation_tokens: TokenCount = 0
 
     @model_validator(mode="after")
     def _counts_match_outcome(self) -> Self:
@@ -44,6 +47,9 @@ class ModelUsage(BaseModel):
             raise ValueError("input_tokens and output_tokens are reported together or not at all")
         if self.outcome != "response" and self.reported:
             raise ValueError(f"a call with outcome {self.outcome} has no reported tokens")
+        # Cache tokens are part of the input; more of them than input can't be priced.
+        if self.cache_read_tokens + self.cache_creation_tokens > (self.input_tokens or 0):
+            raise ValueError("cache tokens can't exceed the input tokens they are part of")
         return self
 
     @property

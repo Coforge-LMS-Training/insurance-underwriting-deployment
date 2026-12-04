@@ -29,6 +29,7 @@ from underwriting.config import Settings
 from underwriting.errors import ConfigurationError
 from underwriting.graph import Dependencies, build_graph, open_checkpointer
 from underwriting.models import build_model_adapter
+from underwriting.models.faults import FaultInjectingAdapter
 from underwriting.observability import AttemptRecord, Tracer, jsonl_writer
 from underwriting.policy import load_policy
 from underwriting.records import load_records
@@ -110,7 +111,7 @@ def langfuse_from_env(env: Mapping[str, str]) -> Langfuse | None:
         public_key=public_key,
         secret_key=secret_key,
         base_url=env.get("LANGFUSE_BASE_URL") or env.get("LANGFUSE_HOST"),
-        # Drops the Anthropic SDK's own span, which duplicates the model call.
+        # Drops the provider SDKs' own spans, which duplicate the model call.
         should_export_span=is_langfuse_span,
     )
 
@@ -129,19 +130,27 @@ async def _run(
         write_jsonl(attempt)
         attempts.append(attempt)
 
-    deps = Dependencies(
-        policy=load_policy(),
-        model=build_model_adapter(settings, callbacks=callbacks),
-        records=load_records(),
-        tracer=Tracer(write=record, langfuse=langfuse),
-    )
     console = Console()
+    policy, records, tracer = load_policy(), load_records(), Tracer(write=record, langfuse=langfuse)
+
+    def deps_for(case_id: str) -> Dependencies:
+        # A model per case: an injected fault applies to one case only, and a transient
+        # fault's count of failures starts again for each run.
+        model = build_model_adapter(settings, case_id=case_id, callbacks=callbacks)
+        if isinstance(model, FaultInjectingAdapter):
+            console.print(Text(_fault_notice(settings, case_id), style="bold yellow"))
+        return Dependencies(policy=policy, model=model, records=records, tracer=tracer)
+
     ARTIFACTS.mkdir(exist_ok=True)
     async with open_checkpointer(ARTIFACTS / "checkpoints.sqlite") as checkpointer:
         graph = build_graph(node_timeout_s=settings.node_timeout_s, checkpointer=checkpointer)
         if args.command == "resume":
             result = await resume_run(
-                args.case_id, args.run_id, graph=graph, deps=deps, results_dir=RESULTS_DIR
+                args.case_id,
+                args.run_id,
+                graph=graph,
+                deps=deps_for(args.case_id),
+                results_dir=RESULTS_DIR,
             )
             _print(console, result, attempts, full=args.full)
             return 0
@@ -151,30 +160,38 @@ async def _run(
                 case_id,
                 cases[case_id]["application"],
                 graph=graph,
-                deps=deps,
+                deps=deps_for(case_id),
                 results_dir=RESULTS_DIR,
             )
             _print(console, result, attempts, full=args.full)
     return 0
 
 
+def _fault_notice(settings: Settings, case_id: str) -> str:
+    if settings.fault_mode == "transient":
+        failures = f"its first {settings.fault_failures} risk scoring calls time out"
+        return f"Fault injection (transient): {case_id}, {failures}, then the call goes through"
+    return f"Fault injection (persistent): every {case_id} risk scoring call times out"
+
+
 def _print(
     console: Console, result: RunResult, attempts: Sequence[AttemptRecord], *, full: bool
 ) -> None:
-    run_attempts = [a for a in attempts if a.run_id == result.run_id]
-    console.print(render_run(result, run_attempts, full=full))
+    console.print(render_run(result, attempts, full=full))
     console.print(f"Saved {result_path(RESULTS_DIR, result.case_id, result.run_id)}\n")
 
 
 def render_run(
     result: RunResult, attempts: Sequence[AttemptRecord], *, full: bool = False
 ) -> RenderableType:
-    """One panel per agent attempt, in order, then the run's outcome.
+    """One panel per agent attempt of this run, in order, then the run's outcome.
 
     Compact by default: each field the agent received or produced on one line, cut at the
     panel's edge. The complete data is in the JSONL records, the result file and Langfuse.
     """
-    panels = (_attempt_panel(attempt, full=full) for attempt in attempts)
+    # A run ID is unique only within its case: the thread is {case_id}:{run_id}.
+    own = (a for a in attempts if (a.case_id, a.run_id) == (result.case_id, result.run_id))
+    panels = (_attempt_panel(attempt, full=full) for attempt in own)
     return Group(*panels, _outcome_panel(result))
 
 
@@ -238,6 +255,8 @@ def _outcome_panel(result: RunResult) -> Panel:
             ]
         else:
             lines.append(f"Headline: {proposal.headline}")
+        # Code checks what the memo cites, not whether the model's sentence is true.
+        lines.append(f"Summary (model-written, unverified): {proposal.memo.summary}")
         lines.append(f"Reasons: {', '.join(proposal.reason_codes) or 'none'}")
         lines += [f"Request: {request.request}" for request in proposal.information_requests]
         lines += [
@@ -245,6 +264,11 @@ def _outcome_panel(result: RunResult) -> Panel:
         ] or ["Guardrail: all checks passed"]
     else:
         lines.append(f"Escalated: {result.escalation_reason}")
+        lines += [
+            f"Application field {issue.field}: {issue.problem} ({issue.detail})"
+            for issue in result.validation_issues
+        ]
+        lines += [f"Missing record: {source}" for source in result.missing_sources]
         if result.failure is not None:
             failure = result.failure
             lines.append(f"Failed stage: {failure.stage} ({failure.error_type}: {failure.message})")

@@ -34,7 +34,7 @@ def _primary(outcome: BaseModel | Exception) -> ScriptedAdapter:
 
 
 def _fallback() -> ScriptedAdapter:
-    return ScriptedAdapter("sonnet", [Answer(answer=4)])
+    return ScriptedAdapter("gpt-4o", [Answer(answer=4)])
 
 
 async def _generate(adapter: FallbackAdapter) -> Answer:
@@ -67,7 +67,7 @@ async def test_fallback_adapter_primary_unavailable_sends_same_prompt_to_fallbac
 async def test_fallback_adapter_primary_unavailable_usage_names_fallback_model(
     unavailable_primary_run,
 ):
-    assert [u.model for u in unavailable_primary_run.usage] == ["sonnet"]
+    assert [u.model for u in unavailable_primary_run.usage] == ["gpt-4o"]
 
 
 @NOT_UNAVAILABLE
@@ -91,7 +91,7 @@ async def test_fallback_adapter_primary_error_not_unavailable_never_calls_fallba
 async def test_fallback_adapter_both_models_unavailable_raises_model_unavailable_error():
     adapter = FallbackAdapter(
         _primary(ModelUnavailableError("timeout")),
-        ScriptedAdapter("sonnet", [ModelUnavailableError("timeout")]),
+        ScriptedAdapter("gpt-4o", [ModelUnavailableError("timeout")]),
     )
 
     with pytest.raises(ModelUnavailableError):

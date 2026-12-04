@@ -24,7 +24,12 @@ from underwriting.agents import enrichment, intake, recommendation, risk_scoring
 from underwriting.errors import build_retry_policy, is_retryable
 from underwriting.models import ModelAdapter
 from underwriting.observability import Tracer
-from underwriting.policy import Policy
+from underwriting.policy import (
+    ESC_INCOMPLETE_APPLICATION,
+    ESC_MISSING_RECORDS,
+    ESC_STAGE_FAILURE,
+    Policy,
+)
 from underwriting.records import RecordsProvider
 from underwriting.schemas import (
     EnrichmentData,
@@ -38,10 +43,6 @@ from underwriting.schemas import (
 
 # 3 attempts with backoff and jitter.
 DEFAULT_RETRY_POLICY = build_retry_policy()
-# Escalation codes (policy escalation_reasons).
-ESC_INCOMPLETE_APPLICATION = "ESC_INCOMPLETE_APPLICATION"
-ESC_MISSING_RECORDS = "ESC_MISSING_RECORDS"
-ESC_STAGE_FAILURE = "ESC_STAGE_FAILURE"
 
 
 # A node returns only the fields it writes; LangGraph merges them into the CaseState.

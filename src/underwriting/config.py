@@ -12,34 +12,39 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, m
 from underwriting.errors import ConfigurationError
 
 Effort = Literal["low", "medium", "high", "xhigh", "max"]
+FaultMode = Literal["transient", "persistent"]
 
 
 class Settings(BaseModel):
     # Validation errors leave out the input values, so a configuration error never shows
-    # the key; SecretStr masks it in repr and logs. require_api_key() unwraps it for the SDK.
+    # a key; SecretStr masks keys in repr and logs. The require_* methods unwrap them for
+    # the SDKs.
     model_config = ConfigDict(frozen=True, hide_input_in_errors=True)
 
     foundry_api_key: SecretStr | None = None
     foundry_resource: str | None = None
     foundry_base_url: str | None = None
+    openai_api_key: SecretStr | None = None
     # On Microsoft Foundry the `model` parameter is the deployment name.
     model: str = "claude-opus-5"
-    # A second deployment, used only when the primary is unavailable. None disables it.
-    fallback_model: str | None = "claude-sonnet-5"
+    # The OpenAI model used only when the primary is unavailable. OpenAI shuts gpt-4o down
+    # in its API on 14 Jan 2027; UNDERWRITING_FALLBACK_MODEL names its replacement.
+    fallback_model: str = "gpt-4o"
     effort: Effort = "medium"
     max_output_tokens: int = Field(default=16_000, gt=0)
     request_timeout_s: float = Field(default=45.0, gt=0)
     node_timeout_s: float = Field(default=100.0, gt=0)
+    # Fault injection for the failure demonstration: None in normal runs.
+    fault_mode: FaultMode | None = None
+    # How many risk scoring calls a transient fault fails before one succeeds.
+    fault_failures: int = Field(default=2, gt=0)
 
     @model_validator(mode="after")
     def _requests_fit_inside_node_timeout(self) -> Self:
-        if self.fallback_model == self.model:
-            raise ValueError("fallback_model must differ from model")
         # A primary request that times out, then the fallback request, must both finish
         # before LangGraph cancels the node; otherwise the fallback could never answer.
-        requests = 2 if self.fallback_model else 1
-        if requests * self.request_timeout_s >= self.node_timeout_s:
-            raise ValueError(f"{requests} x request_timeout_s must be lower than node_timeout_s")
+        if 2 * self.request_timeout_s >= self.node_timeout_s:
+            raise ValueError("2 x request_timeout_s must be lower than node_timeout_s")
         return self
 
     @classmethod
@@ -49,12 +54,15 @@ class Settings(BaseModel):
             "foundry_api_key": "ANTHROPIC_FOUNDRY_API_KEY",
             "foundry_resource": "ANTHROPIC_FOUNDRY_RESOURCE",
             "foundry_base_url": "ANTHROPIC_FOUNDRY_BASE_URL",
+            "openai_api_key": "OPENAI_API_KEY",
             "model": "UNDERWRITING_MODEL",
             "fallback_model": "UNDERWRITING_FALLBACK_MODEL",
             "effort": "UNDERWRITING_EFFORT",
             "max_output_tokens": "UNDERWRITING_MAX_OUTPUT_TOKENS",
             "request_timeout_s": "UNDERWRITING_REQUEST_TIMEOUT_S",
             "node_timeout_s": "UNDERWRITING_NODE_TIMEOUT_S",
+            "fault_mode": "UNDERWRITING_FAULT_MODE",
+            "fault_failures": "UNDERWRITING_FAULT_FAILURES",
         }
         values = {field: env[var] for field, var in mapping.items() if env.get(var)}
         try:
@@ -76,6 +84,13 @@ class Settings(BaseModel):
         key = self.foundry_api_key.get_secret_value() if self.foundry_api_key else ""
         if not key:
             raise ConfigurationError("ANTHROPIC_FOUNDRY_API_KEY is not set")
+        return key
+
+    def require_openai_api_key(self) -> str:
+        """The OpenAI API key in clear text, for the SDK client only."""
+        key = self.openai_api_key.get_secret_value() if self.openai_api_key else ""
+        if not key:
+            raise ConfigurationError("OPENAI_API_KEY is not set")
         return key
 
     def require_foundry_credentials(self) -> None:

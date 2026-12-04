@@ -9,7 +9,16 @@ import re
 from rich.console import Console, RenderableType
 
 from tests.fakes import NoResponse, ScriptedAdapter
-from tests.integration.cases import BAD_OUTPUT, FULL_RUN, RAW_APPLICATION, model, process
+from tests.integration.cases import (
+    BAD_OUTPUT,
+    FULL_RUN,
+    INTAKE_OK,
+    MEMO_OK,
+    NO_CLAIMS_HISTORY,
+    RAW_APPLICATION,
+    model,
+    process,
+)
 from underwriting.cli import langfuse_from_env, main, parse_args, render_run
 from underwriting.observability import AttemptRecord
 from underwriting.schemas import GuardrailFinding
@@ -96,6 +105,16 @@ async def test_cli_trace_shows_one_panel_per_agent_in_order(tmp_path):
     ]
 
 
+async def test_cli_trace_leaves_out_another_cases_attempt_with_the_same_run_id(tmp_path):
+    attempts: list[AttemptRecord] = []
+    result = await process(tmp_path, attempts=attempts)
+    other_case = attempts[0].model_copy(update={"case_id": "APP-001", "stage": "other_case"})
+
+    text = _text(render_run(result, [*attempts, other_case]))
+
+    assert "other_case" not in text
+
+
 async def test_cli_trace_shows_every_attempt_of_a_retried_stage(tmp_path):
     text, _ = await _printed(tmp_path, model(BAD_OUTPUT, *FULL_RUN))
 
@@ -163,12 +182,32 @@ async def test_cli_outcome_shows_the_escalation_reason(tmp_path):
     assert "Escalated: ESC_INCOMPLETE_APPLICATION" in text
 
 
+async def test_cli_outcome_of_an_incomplete_application_names_the_missing_field(tmp_path):
+    text, _ = await _printed(
+        tmp_path, model(), raw_application={**RAW_APPLICATION, "locations": None}
+    )
+
+    assert "Application field locations: missing" in text
+
+
+async def test_cli_outcome_of_missing_records_names_the_missing_source(tmp_path):
+    text, _ = await _printed(tmp_path, model(INTAKE_OK), records=NO_CLAIMS_HISTORY)
+
+    assert "Missing record: claims_history" in text
+
+
 async def test_cli_outcome_after_a_guardrail_referral_headline_names_the_referral(tmp_path):
     result = await _rejected_approval(tmp_path)
 
     text = _text(render_run(result, []))
 
     assert "Headline: Refer: " in text
+
+
+async def test_cli_outcome_labels_the_summary_as_unverified_model_text(tmp_path):
+    text, _ = await _printed(tmp_path)
+
+    assert f"Summary (model-written, unverified): {MEMO_OK.summary}" in text
 
 
 async def test_cli_outcome_after_a_guardrail_referral_labels_the_rejected_proposal(tmp_path):

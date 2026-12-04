@@ -107,8 +107,9 @@ A historical difference prompts a request to confirm the equipment or installati
 ### The underwriter memo
 
 The memo has a fixed structure (`policy_v1.json`, `memo_contract`), so the guardrail can check it:
-- `headline`: written by code as the decision followed by the model's one-sentence `summary` ("Refer: …"). Code rejects a summary that names any decision, so the headline can't contradict the decision.
-- `points`: each point cites at least one reason code from the case. These can be fired rules, knockouts, referral triggers or recorded uncertainty reasons. A range-driven referral must cover every uncertainty reason that code recorded with a point that cites its code and names its record or claim (two unresolved claims need both claim IDs). The memo names the fact to verify, and code supplies the policy's information request.
+- `headline`: written by code from verified results: the decision, the score and the reason codes ("Refer: score 55; PRIOR_LOSSES, …"). It can't contradict the decision or name something that wasn't scored.
+- `summary`: the model's one-sentence description of the case, shown apart from the headline as unverified text. Code rejects a summary that names any decision.
+- `points`: each point cites at least one reason code from the case. These can be fired rules, knockouts, referral triggers or recorded uncertainty reasons. Each point also lists in `source_ids` the record or claim IDs of the uncertainty reasons it covers, and only of those whose code it cites; code rejects any other ID. A range-driven referral must cover every uncertainty reason that code recorded with a point that cites its code and lists its ID. Code compares the IDs exactly, so two unresolved claims need both claim IDs, even when one ID contains the other. The memo names the fact to verify, and code supplies the policy's information request.
 - If nothing fired (a clean approve), `points` is empty.
 
 The model returns the summary and points:
@@ -117,13 +118,13 @@ The model returns the summary and points:
 {
   "summary": "The risk is concentrated in a wood-fired oven whose exhaust is cleaned every six months instead of monthly, with a related duct fire in 2025.",
   "points": [
-    { "text": "The hood is cleaned every 6 months; solid-fuel cooking requires monthly cleaning.", "codes": ["HOOD_MAINTENANCE", "SOLID_FUEL_COOKING"] },
-    { "text": "The building has no automatic sprinklers.", "codes": ["PROPERTY_PROTECTION"] }
+    { "text": "The hood is cleaned every 6 months; solid-fuel cooking requires monthly cleaning.", "codes": ["HOOD_MAINTENANCE", "SOLID_FUEL_COOKING"], "source_ids": [] },
+    { "text": "The building has no automatic sprinklers.", "codes": ["PROPERTY_PROTECTION"], "source_ids": [] }
   ]
 }
 ```
 
-Code then writes the headline: "Refer: The risk is concentrated in a wood-fired oven …".
+Code writes the headline from the decision, score and reason codes; the summary is shown beside it, labelled as the model's unverified wording.
 
 **The limit:** code verifies what each point cites, not whether its sentence is true. That's acceptable because the decision, the reason codes and the information requests are all produced by code; the memo only explains them.
 
@@ -230,8 +231,9 @@ Score range 55–55, entirely in the refer band. If the LLM couldn't classify th
 
 **Information requests** (from the policy, for the factors that fired): hood cleaning records for the last 12 months; the cause of the claim and corrective actions; the solid-fuel appliance and exhaust arrangement; the food vs alcohol sales breakdown; fire protection and sprinkler plans.
 
-**Memo** (code's headline from the decision and the LLM's summary, then the LLM's cited points):
-- **Headline:** Refer: The risk is concentrated in a wood-fired oven whose exhaust is cleaned every six months instead of monthly, with a related duct fire in 2025.
+**Memo** (code's headline from the decision, score and reason codes, then the LLM's summary and cited points):
+- **Headline:** Refer: score 55; PRIOR_LOSSES, HOOD_MAINTENANCE, SOLID_FUEL_COOKING, LIQUOR_SHARE, PROPERTY_PROTECTION
+- **Summary** (model-written, unverified): The risk is concentrated in a wood-fired oven whose exhaust is cleaned every six months instead of monthly, with a related duct fire in 2025.
 - A fire in August 2025 started in the exhaust duct serving the wood-burning oven; $18,400 paid, closed 9 days. `PRIOR_LOSSES`, `SOLID_FUEL_COOKING`
 - The hood is cleaned every 6 months; solid-fuel cooking requires monthly cleaning. `HOOD_MAINTENANCE`, `SOLID_FUEL_COOKING`
 - Alcohol is 22% of sales. `LIQUOR_SHARE`

@@ -136,9 +136,133 @@
         "status": "escalated",
         "stage": "intake",
         "escalation_reason": "ESC_INCOMPLETE_APPLICATION",
-        "missing_fields": ["annual_revenue", "alcohol_sales_pct", "hood_cleaning_interval_months"]
+        "missing_fields": [
+          "annual_revenue",
+          "alcohol_sales_pct",
+          "hood_cleaning_interval_months"
+        ]
       },
       "notes": "Three required fields are absent, so intake escalates before enrichment. Its property and claims records exist, so the escalation can only come from intake."
+    },
+    "APP-007": {
+      "application": {
+        "case_id": "APP-007",
+        "submitted_on": "2026-12-01",
+        "business_id": "BUS-007",
+        "business_name": "Market Square Kitchen",
+        "business_class": "limited_service_restaurant",
+        "locations": 1,
+        "annual_revenue": 720000,
+        "years_in_business": 7,
+        "alcohol_sales_pct": 0,
+        "property_coverage_requested": 180000,
+        "liability_coverage_requested": 1000000,
+        "solid_fuel_cooking": false,
+        "high_volume_cooking": false,
+        "fire_suppression_present": true,
+        "hood_cleaning_interval_months": 6,
+        "prior_claims_last_3_years": 0,
+        "business_description": "Counter-service restaurant with an electric cooking line and a wet chemical hood suppression system."
+      },
+      "expected_outcome": {
+        "status": "escalated",
+        "stage": "enrichment",
+        "escalation_reason": "ESC_MISSING_RECORDS",
+        "missing_sources": [
+          "claims_history"
+        ]
+      },
+      "notes": "A property record exists, but there is deliberately no claims history for this business. Missing records escalate; they are not treated as an empty claims history."
+    },
+    "APP-011": {
+      "application": {
+        "case_id": "APP-011",
+        "submitted_on": "2026-12-01",
+        "business_id": "BUS-011",
+        "business_name": "Juniper Row Kitchen",
+        "business_class": "full_service_restaurant",
+        "locations": 1,
+        "annual_revenue": 1150000,
+        "years_in_business": 8,
+        "alcohol_sales_pct": 12,
+        "property_coverage_requested": 240000,
+        "liability_coverage_requested": 1000000,
+        "solid_fuel_cooking": false,
+        "high_volume_cooking": false,
+        "fire_suppression_present": true,
+        "hood_cleaning_interval_months": 6,
+        "prior_claims_last_3_years": 2,
+        "business_description": "A neighborhood kitchen with a small wine list, a seasonal menu, and an electric cooking line. The owner says equipment was updated after a prior loss."
+      },
+      "expected_outcome": {
+        "status": "decided",
+        "decision": "refer",
+        "score_min": 30,
+        "score_max": 40,
+        "uncertainty_reason": "UNC_CLAIM_CAUSE",
+        "uncertain_claim": "CLM-011-02"
+      },
+      "notes": "Desired interpretation: the second loss report does not establish the fire's origin. One known cooking fire scores 20; the unresolved generic fire adds 10-20. A live model may nevertheless make a classification: inspect the quote and explanation rather than treating a different result as automatically correct."
+    },
+    "APP-012": {
+      "application": {
+        "case_id": "APP-012",
+        "submitted_on": "2026-12-01",
+        "business_id": "BUS-012",
+        "business_name": "Canal Street Noodle House",
+        "business_class": "limited_service_restaurant",
+        "locations": 1,
+        "annual_revenue": 740000,
+        "years_in_business": 11,
+        "alcohol_sales_pct": 0,
+        "property_coverage_requested": 175000,
+        "liability_coverage_requested": 1000000,
+        "solid_fuel_cooking": false,
+        "high_volume_cooking": false,
+        "fire_suppression_present": true,
+        "hood_cleaning_interval_months": 6,
+        "prior_claims_last_3_years": 1,
+        "business_description": "A noodle shop with an electric cooking line. The owner reports that the hood protection was upgraded after an older kitchen loss."
+      },
+      "expected_outcome": {
+        "status": "decided",
+        "decision": "refer",
+        "score_min": 20,
+        "score_max": 20,
+        "referral_triggers": [
+          "RT_RECORDS_DISCREPANCY"
+        ]
+      },
+      "notes": "The historical loss report says the hood lacked automatic suppression at the time, while the current application declares it present. A verified finding should prompt confirmation of the installation date, not assume that the current answer is false. The model must find the discrepancy for the trigger to be raised."
+    },
+    "APP-014": {
+      "application": {
+        "case_id": "APP-014",
+        "submitted_on": "2026-12-01",
+        "business_id": "BUS-014",
+        "business_name": "Willow Corner Café",
+        "business_class": "cafe",
+        "locations": 1,
+        "annual_revenue": 560000,
+        "years_in_business": 9,
+        "alcohol_sales_pct": 0,
+        "property_coverage_requested": 155000,
+        "liability_coverage_requested": 1000000,
+        "solid_fuel_cooking": false,
+        "high_volume_cooking": false,
+        "fire_suppression_present": true,
+        "hood_cleaning_interval_months": 6,
+        "prior_claims_last_3_years": 0,
+        "business_description": "A café with an electric kitchen. Independent courier companies collect takeout orders; we own no delivery vehicles. On Fridays a musician plays for seated customers, with no dancing. The drinks menu includes nonalcoholic beer."
+      },
+      "expected_outcome": {
+        "status": "decided",
+        "decision": "approve",
+        "score_min": 0,
+        "score_max": 0,
+        "referral_triggers": []
+      },
+      "notes": "Desired interpretation: independent couriers are not the restaurant's own vehicles, seated music with no dancing is not dancing entertainment, and nonalcoholic beer is not alcohol service. A live model may still report a finding: inspect both the quote and its meaning."
     }
   }
 }

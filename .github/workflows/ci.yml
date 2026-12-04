@@ -41,6 +41,8 @@ jobs:
       ANTHROPIC_FOUNDRY_API_KEY: ${{ secrets.ANTHROPIC_FOUNDRY_API_KEY }}
       ANTHROPIC_FOUNDRY_RESOURCE: ${{ secrets.ANTHROPIC_FOUNDRY_RESOURCE }}
       ANTHROPIC_FOUNDRY_BASE_URL: ${{ secrets.ANTHROPIC_FOUNDRY_BASE_URL }}
+      # The fallback model; every model the tests build includes it.
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
     steps:
       - uses: actions/checkout@v7
 
@@ -52,11 +54,11 @@ jobs:
         run: uv sync --locked
 
       # The live tests skip without a key; in CI a skip must fail the job, not pass it.
-      - name: Check the Foundry secrets are set
+      - name: Check the model secrets are set
         run: |
-          if [ -z "$ANTHROPIC_FOUNDRY_API_KEY" ] || \
+          if [ -z "$ANTHROPIC_FOUNDRY_API_KEY" ] || [ -z "$OPENAI_API_KEY" ] || \
              [ -z "$ANTHROPIC_FOUNDRY_RESOURCE$ANTHROPIC_FOUNDRY_BASE_URL" ]; then
-            echo "::error::Set the ANTHROPIC_FOUNDRY_API_KEY secret, and ANTHROPIC_FOUNDRY_RESOURCE or ANTHROPIC_FOUNDRY_BASE_URL."
+            echo "::error::Set the ANTHROPIC_FOUNDRY_API_KEY and OPENAI_API_KEY secrets, and ANTHROPIC_FOUNDRY_RESOURCE or ANTHROPIC_FOUNDRY_BASE_URL."
             exit 1
           fi
 

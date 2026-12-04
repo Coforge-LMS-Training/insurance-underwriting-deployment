@@ -156,7 +156,10 @@ def _memo(*codes: str) -> Memo:
     """A memo with one point citing each code."""
     return Memo(
         summary=MEMO_SUMMARY,
-        points=[MemoPoint(text=f"The facts behind {code}.", codes=[code]) for code in codes],
+        points=[
+            MemoPoint(text=f"The facts behind {code}.", codes=[code], source_ids=[])
+            for code in codes
+        ],
     )
 
 
@@ -164,7 +167,12 @@ def _uncertainty_memo(*unknowns: UnknownInput) -> Memo:
     """A memo with one point per unknown input, naming the record or claim to verify."""
     return Memo(
         summary=MEMO_SUMMARY,
-        points=[MemoPoint(text=f"Verify {u.source_id}.", codes=[u.reason_code]) for u in unknowns],
+        points=[
+            MemoPoint(
+                text=f"Verify {u.source_id}.", codes=[u.reason_code], source_ids=[u.source_id]
+            )
+            for u in unknowns
+        ],
     )
 
 
@@ -433,16 +441,43 @@ async def test_recommendation_keeps_valid_memo():
 @pytest.mark.parametrize(
     "assessment, headline",
     [
-        (_assessment(), f"Refer: {MEMO_SUMMARY}"),
-        (_assessment(APP_003_POINTS), f"Deny: {MEMO_SUMMARY}"),
-        (_assessment(NOTHING_FIRED), f"Approve: {MEMO_SUMMARY}"),
+        (
+            _assessment(),
+            "Refer: score 55; PRIOR_LOSSES, HOOD_MAINTENANCE, SOLID_FUEL_COOKING, "
+            "LIQUOR_SHARE, PROPERTY_PROTECTION",
+        ),
+        (
+            _assessment(APP_003_POINTS),
+            "Deny: score 75; PRIOR_LOSSES, LIQUOR_SHARE, HOOD_MAINTENANCE, NEW_VENTURE, "
+            "SOLID_FUEL_COOKING",
+        ),
+        (_assessment(NOTHING_FIRED), "Approve: score 0; no risk factor fired"),
     ],
     ids=["refer", "deny", "approve"],
 )
-async def test_recommendation_headline_states_the_code_decision(assessment, headline):
+async def test_recommendation_headline_states_the_code_decision_score_and_reasons(
+    assessment, headline
+):
     recommendation = await _recommend(assessment, _model(_memo()))
 
     assert recommendation.headline == headline
+
+
+async def test_recommendation_headline_states_a_score_range():
+    assessment = _assessment(SPRINKLER_UNKNOWN, unknowns=(UNKNOWN_SPRINKLERS,))
+
+    recommendation = await _recommend(assessment, _model(_uncertainty_memo(UNKNOWN_SPRINKLERS)))
+
+    assert recommendation.headline.startswith("Refer: score 30-35; ")
+
+
+async def test_recommendation_approval_headline_ignores_a_summary_saying_decline():
+    # "Decline" isn't a decision word the summary check knows, so this memo is accepted.
+    memo = Memo(summary="Decline coverage for this applicant.", points=[])
+
+    recommendation = await _recommend(_assessment(NOTHING_FIRED), _model(memo))
+
+    assert recommendation.headline == "Approve: score 0; no risk factor fired"
 
 
 @pytest.mark.parametrize(
@@ -451,7 +486,7 @@ async def test_recommendation_headline_states_the_code_decision(assessment, head
         Memo(summary="Do not approve this application.", points=[]),
         Memo(summary="Referred because the kitchen risks add up.", points=[]),
         Memo(summary="A denial is likely.", points=[]),
-        Memo(summary="See below.", points=[MemoPoint(text="No code.", codes=[])]),
+        Memo(summary="See below.", points=[MemoPoint(text="No code.", codes=[], source_ids=[])]),
         _memo("NEW_VENTURE"),
         _memo("KO_ALCOHOL_OVER_50"),
         _memo("UNC_SPRINKLER_STATUS"),
@@ -494,11 +529,88 @@ async def test_recommendation_memo_naming_each_unresolved_claim_is_kept():
     assert recommendation.memo == memo
 
 
+# Claim IDs may contain punctuation, so one can contain another: CLM-1 is inside CLM-1.2.
+CLAIM_1, CLAIM_1_2 = (
+    UNKNOWN_FIRE.model_copy(update={"source_id": i}) for i in ("CLM-1", "CLM-1.2")
+)
+
+
+def _claim_point(*source_ids: str) -> MemoPoint:
+    return MemoPoint(
+        text=f"Verify the cause of {' and '.join(source_ids)}.",
+        codes=["UNC_CLAIM_CAUSE"],
+        source_ids=list(source_ids),
+    )
+
+
+async def test_recommendation_memo_listing_only_a_longer_claim_id_is_rejected_for_the_shorter():
+    assessment = _assessment(TWO_FIRES_UNKNOWN, unknowns=(CLAIM_1, CLAIM_1_2))
+    memo = Memo(summary=MEMO_SUMMARY, points=[_claim_point("CLM-1.2")])
+
+    with pytest.raises(StructuredOutputError):
+        await _recommend(assessment, _model(memo))
+
+
+async def test_recommendation_memo_listing_both_overlapping_claim_ids_is_kept():
+    assessment = _assessment(TWO_FIRES_UNKNOWN, unknowns=(CLAIM_1, CLAIM_1_2))
+    memo = Memo(summary=MEMO_SUMMARY, points=[_claim_point("CLM-1", "CLM-1.2")])
+
+    recommendation = await _recommend(assessment, _model(memo))
+
+    assert recommendation.memo == memo
+
+
+# One unclassified claim in a range crossing approve and refer, so its uncertainty is a reason.
+ONE_CLAIM_UNKNOWN = TWO_FIRES_UNKNOWN, (CLAIM_1,)
+PRIOR_LOSSES_POINT = MemoPoint(
+    text="Two fires in the lookback.", codes=["PRIOR_LOSSES"], source_ids=[]
+)
+
+
+async def test_recommendation_memo_listing_each_claim_on_its_uncertainty_point_is_kept():
+    points, unknowns = ONE_CLAIM_UNKNOWN
+    memo = Memo(summary=MEMO_SUMMARY, points=[PRIOR_LOSSES_POINT, _claim_point("CLM-1")])
+
+    recommendation = await _recommend(_assessment(points, unknowns=unknowns), _model(memo))
+
+    assert recommendation.memo == memo
+
+
+async def test_recommendation_memo_listing_an_unrecorded_claim_id_is_rejected():
+    points, unknowns = ONE_CLAIM_UNKNOWN
+    memo = Memo(summary=MEMO_SUMMARY, points=[PRIOR_LOSSES_POINT, _claim_point("CLM-1", "CLM-999")])
+
+    with pytest.raises(StructuredOutputError):
+        await _recommend(_assessment(points, unknowns=unknowns), _model(memo))
+
+
+async def test_recommendation_memo_listing_a_claim_id_on_a_point_not_citing_its_code_is_rejected():
+    points, unknowns = ONE_CLAIM_UNKNOWN
+    misplaced = PRIOR_LOSSES_POINT.model_copy(update={"source_ids": ["CLM-1"]})
+    memo = Memo(summary=MEMO_SUMMARY, points=[misplaced, _claim_point("CLM-1")])
+
+    with pytest.raises(StructuredOutputError):
+        await _recommend(_assessment(points, unknowns=unknowns), _model(memo))
+
+
+async def test_recommendation_memo_naming_a_claim_only_in_its_text_is_rejected():
+    points, unknowns = ONE_CLAIM_UNKNOWN
+    text_only = MemoPoint(
+        text="Verify the cause of CLM-1.", codes=["UNC_CLAIM_CAUSE"], source_ids=[]
+    )
+    memo = Memo(summary=MEMO_SUMMARY, points=[PRIOR_LOSSES_POINT, text_only])
+
+    with pytest.raises(StructuredOutputError):
+        await _recommend(_assessment(points, unknowns=unknowns), _model(memo))
+
+
 async def test_recommendation_clean_approve_memo_with_points_is_rejected():
     with pytest.raises(StructuredOutputError):
         await _recommend(
             _assessment(NOTHING_FIRED),
-            _model(Memo(summary="Clean.", points=[MemoPoint(text="x", codes=["x"])])),
+            _model(
+                Memo(summary="Clean.", points=[MemoPoint(text="x", codes=["x"], source_ids=[])])
+            ),
         )
 
 

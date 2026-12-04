@@ -122,7 +122,10 @@ def _proposal(
         information_requests=[],
         memo=Memo(
             summary=SUMMARY,
-            points=[MemoPoint(text=f"The facts behind {code}.", codes=[code]) for code in codes],
+            points=[
+                MemoPoint(text=f"The facts behind {code}.", codes=[code], source_ids=[])
+                for code in codes
+            ],
         ),
     )
 

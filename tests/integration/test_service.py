@@ -1,6 +1,7 @@
 """The service: the one entry point that runs a case, saves its result and resumes a stopped run."""
 
 import asyncio
+import json
 from datetime import UTC, datetime
 
 import pytest
@@ -13,18 +14,23 @@ from tests.integration.cases import (
     FULL_RUN,
     INTAKE_OK,
     MEMO_OK,
+    NO_CLAIMS_HISTORY,
     POLICY,
     RAW_APPLICATION,
+    RECORDS,
     SCORING_OK,
+    config,
     dependencies,
     model,
     process,
+    state,
 )
 from underwriting.errors import ModelRequestError
 from underwriting.graph import build_graph, open_checkpointer
-from underwriting.policy import Policy
+from underwriting.policy import DEFAULT_POLICY_PATH, Policy, load_policy
 from underwriting.service import (
     CaseIdMismatchError,
+    LegacyCheckpointError,
     PolicyMismatchError,
     RunAlreadyExistsError,
     RunInProgressError,
@@ -36,12 +42,6 @@ from underwriting.service import (
 INCOMPLETE_APPLICATION = {**RAW_APPLICATION, "locations": None}
 # The application names a different case from the one the service was asked to run.
 MISMATCHED_APPLICATION = {**RAW_APPLICATION, "case_id": "APP-OTHER"}
-NEXT_POLICY = POLICY.model_copy(update={"policy_version": "v2"})
-# The same version number with different contents: an edit made without a new version.
-EDITED_POLICY = POLICY.model_copy(update={"score_cap": 90})
-OTHER_POLICIES = pytest.mark.parametrize(
-    "policy", [NEXT_POLICY, EDITED_POLICY], ids=["new_version", "same_version_edited"]
-)
 # A bad key or deployment: a technical failure, re-raised by the pipeline and never retried.
 REJECTED = ModelRequestError("unknown deployment")
 
@@ -63,6 +63,45 @@ async def _stop_at_risk_scoring(tmp_path) -> None:
     """Run 'run-1' until risk scoring's request is rejected, which stops the run."""
     with pytest.raises(ModelRequestError):
         await process(tmp_path, model(INTAKE_OK, ENRICHMENT_OK, REJECTED))
+
+
+async def _stop_slowly_at_risk_scoring(tmp_path, attempts: list | None = None) -> None:
+    """Like `_stop_at_risk_scoring`, with each of the three calls before the stop taking 0.1 s."""
+    with pytest.raises(ModelRequestError):
+        await process(
+            tmp_path,
+            model(INTAKE_OK, ENRICHMENT_OK, REJECTED, delay_s=0.1),
+            attempts=attempts,
+        )
+
+
+async def _fail_a_resume(tmp_path, delay_s: float = 0) -> None:
+    """Resume 'run-1' with risk scoring's request rejected again, which stops it once more."""
+    with pytest.raises(ModelRequestError):
+        await _resume(tmp_path, model(REJECTED, delay_s=delay_s))
+
+
+@pytest.fixture(params=["new_version", "same_version_edited"])
+def other_policy(request, tmp_path) -> Policy:
+    """A policy other than the one a run started under."""
+    if request.param == "new_version":
+        return POLICY.model_copy(update={"policy_version": "v2"})
+    # The same version number, edited in a section the code doesn't load.
+    raw = json.loads(DEFAULT_POLICY_PATH.read_text())
+    raw["guardrail"]["forced_referral"] = "Edited without a new version."
+    path = tmp_path / "edited_policy.json"
+    path.write_text(json.dumps(raw))
+    return load_policy(path)
+
+
+async def _stop_legacy_run_at_risk_scoring(tmp_path) -> None:
+    """Like `_stop_at_risk_scoring`, for a run checkpointed before policy hashes were recorded."""
+    legacy_start = {key: value for key, value in state().items() if key != "policy_hash"}
+    scripted = model(INTAKE_OK, ENRICHMENT_OK, REJECTED)
+    async with open_checkpointer(tmp_path / "checkpoints.sqlite") as checkpointer:
+        graph = build_graph(retry_policy=FAST_RETRY, node_timeout_s=5, checkpointer=checkpointer)
+        with pytest.raises(ModelRequestError):
+            await graph.ainvoke(legacy_start, config(), context=dependencies(scripted))
 
 
 async def _finish_without_a_result_file(tmp_path) -> None:
@@ -130,6 +169,61 @@ async def test_service_escalated_run_result_has_no_final_recommendation(tmp_path
     result = await process(tmp_path, model(), raw_application=INCOMPLETE_APPLICATION)
 
     assert result.final_recommendation is None
+
+
+async def test_service_incomplete_application_result_names_each_field_to_complete(tmp_path):
+    application = {**RAW_APPLICATION, "annual_revenue": None, "alcohol_sales_pct": None}
+
+    result = await process(tmp_path, model(), raw_application=application)
+
+    assert [issue.field for issue in result.validation_issues] == [
+        "annual_revenue",
+        "alcohol_sales_pct",
+    ]
+
+
+async def test_service_incomplete_application_saved_result_names_its_missing_field(tmp_path):
+    await process(tmp_path, model(), raw_application=INCOMPLETE_APPLICATION)
+
+    saved = RunResult.model_validate_json(
+        (tmp_path / "results" / "APP-002" / "run-1.json").read_text()
+    )
+
+    assert [(issue.field, issue.problem) for issue in saved.validation_issues] == [
+        ("locations", "missing")
+    ]
+
+
+@pytest.mark.parametrize(
+    "records, missing",
+    [
+        (NO_CLAIMS_HISTORY, ["claims_history"]),
+        (
+            RECORDS.model_copy(update={"property_records": {}, "claims_history": {}}),
+            ["property_records", "claims_history"],
+        ),
+    ],
+    ids=["claims_history", "both"],
+)
+async def test_service_missing_records_result_names_each_missing_source(tmp_path, records, missing):
+    result = await process(tmp_path, model(INTAKE_OK), records=records)
+
+    assert result.missing_sources == missing
+
+
+async def test_service_decided_result_has_nothing_to_resolve(tmp_path):
+    result = await process(tmp_path)
+
+    assert (result.validation_issues, result.missing_sources) == ([], [])
+
+
+async def test_service_result_saved_before_escalation_details_still_loads(tmp_path):
+    result = await process(tmp_path, model(), raw_application=INCOMPLETE_APPLICATION)
+    earlier = result.model_dump(mode="json", exclude={"validation_issues", "missing_sources"})
+
+    loaded = RunResult.model_validate(earlier)
+
+    assert loaded.validation_issues == []
 
 
 async def test_service_stage_failure_result_names_the_failed_stage(tmp_path):
@@ -312,20 +406,85 @@ async def test_service_resumed_run_writes_its_result_file(tmp_path):
     assert (tmp_path / "results" / "APP-002" / "run-1.json").exists()
 
 
-@OTHER_POLICIES
-async def test_service_resume_under_another_policy_is_rejected(tmp_path, policy):
+async def test_service_resume_under_another_policy_is_rejected(tmp_path, other_policy):
     await _stop_at_risk_scoring(tmp_path)
 
     with pytest.raises(PolicyMismatchError):
-        await _resume(tmp_path, model(SCORING_OK, MEMO_OK), policy=policy)
+        await _resume(tmp_path, model(SCORING_OK, MEMO_OK), policy=other_policy)
 
 
-@OTHER_POLICIES
-async def test_service_resume_under_another_policy_runs_no_agent(tmp_path, policy):
+async def test_service_resume_under_another_policy_runs_no_agent(tmp_path, other_policy):
     await _stop_at_risk_scoring(tmp_path)
     scripted = model(SCORING_OK, MEMO_OK)
 
-    await error_from(_resume(tmp_path, scripted, policy=policy))
+    await error_from(_resume(tmp_path, scripted, policy=other_policy))
+
+    assert scripted.prompts == []
+
+
+async def test_service_resumed_run_keeps_its_original_start_time(tmp_path):
+    attempts = []
+    await _stop_slowly_at_risk_scoring(tmp_path, attempts)
+
+    result = await _resume(tmp_path, model(SCORING_OK, MEMO_OK))
+
+    assert result.started_at <= attempts[0].started_at
+
+
+async def test_service_resumed_run_duration_includes_the_time_before_it_stopped(tmp_path):
+    # Three calls of 0.1 s ran before the stop; the resumed part alone takes milliseconds.
+    await _stop_slowly_at_risk_scoring(tmp_path)
+
+    result = await _resume(tmp_path, model(SCORING_OK, MEMO_OK))
+
+    assert result.duration_ms >= 300
+
+
+async def test_service_resumed_run_duration_excludes_the_wait_before_the_resume(tmp_path):
+    await _stop_at_risk_scoring(tmp_path)
+    await asyncio.sleep(0.5)
+
+    result = await _resume(tmp_path, model(SCORING_OK, MEMO_OK))
+
+    assert result.duration_ms < 500
+
+
+async def test_service_run_recovered_after_two_failed_invocations_excludes_the_waits(tmp_path):
+    await _stop_at_risk_scoring(tmp_path)
+    await asyncio.sleep(0.4)
+    await _fail_a_resume(tmp_path)
+    await asyncio.sleep(0.4)
+
+    result = await _resume(tmp_path, model(SCORING_OK, MEMO_OK))
+
+    assert result.duration_ms < 400
+
+
+async def test_service_run_recovered_after_two_failed_invocations_counts_each_ones_time(
+    tmp_path,
+):
+    # 0.3 s in the first invocation and 0.2 s in the failed resume; the last takes milliseconds.
+    await _stop_slowly_at_risk_scoring(tmp_path)
+    await _fail_a_resume(tmp_path, delay_s=0.2)
+
+    result = await _resume(tmp_path, model(SCORING_OK, MEMO_OK))
+
+    assert result.duration_ms >= 500
+
+
+async def test_service_resume_of_a_run_without_a_policy_hash_is_rejected_as_legacy(tmp_path):
+    # Its policy can't be verified, so it isn't reported as a policy change.
+    await _stop_legacy_run_at_risk_scoring(tmp_path)
+
+    with pytest.raises(LegacyCheckpointError):
+        await _resume(tmp_path, model(SCORING_OK, MEMO_OK))
+
+
+async def test_service_resume_of_a_run_without_a_policy_hash_runs_no_agent(tmp_path):
+    await _stop_legacy_run_at_risk_scoring(tmp_path)
+    scripted = model(SCORING_OK, MEMO_OK)
+
+    await error_from(_resume(tmp_path, scripted))
 
     assert scripted.prompts == []
 

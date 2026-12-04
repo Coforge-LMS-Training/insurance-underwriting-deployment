@@ -17,10 +17,10 @@ from underwriting.schemas import (
     ValidatedApplication,
 )
 
-PROMPT_VERSION = "recommendation_v1"
+PROMPT_VERSION = "recommendation_v2"
 PROMPT_PATH = Path(__file__).resolve().parents[1] / "prompts" / f"{PROMPT_VERSION}.md"
 # Word forms that name a decision ("Refer", "referred", "referral", ...). The memo summary
-# may use none of them: code writes the decision into the headline.
+# may use none of them, so the model's own wording doesn't state a decision of its own.
 DECISION_WORDS = {
     "approve": re.compile(r"\bapprov(e|es|ed|al)\b", re.IGNORECASE),
     "refer": re.compile(r"\brefer(s|red|ral|ring)?\b", re.IGNORECASE),
@@ -39,7 +39,7 @@ async def recommendation_agent(
 ) -> ProposedRecommendation:
     """Apply decision precedence, list the reasons and requests, and have the model explain them.
 
-    The decision, headline label, reason codes and information requests come from code. The
+    The decision, headline, reason codes and information requests come from code. The
     memo must cite only recorded reasons and name each unresolved record, or
     StructuredOutputError is raised so the pipeline can retry. Model errors propagate in the
     same way.
@@ -76,12 +76,20 @@ async def recommendation_agent(
 
     return ProposedRecommendation(
         decision=decision,
-        headline=f"{decision.capitalize()}: {memo.summary}",
+        headline=_headline(decision, assessment, reason_codes),
         reason_codes=reason_codes,
         uncertainty_reasons=uncertainty,
         information_requests=requests,
         memo=memo,
     )
+
+
+def _headline(decision: str, assessment: RiskAssessment, reason_codes: list[str]) -> str:
+    """The decision, score and reasons, all from code: the model's summary is kept out of it,
+    so the headline can't contradict the decision or name something that wasn't scored."""
+    low, high = assessment.score_min, assessment.score_max
+    score = f"score {low}" if low == high else f"score {low}-{high}"
+    return f"{decision.capitalize()}: {score}; {', '.join(reason_codes) or 'no risk factor fired'}"
 
 
 def _requests(
@@ -109,7 +117,7 @@ def _memo_problem(
     memo: Memo, reason_codes: list[str], uncertainty: list[UnknownInput]
 ) -> str | None:
     if any(words.search(memo.summary) for words in DECISION_WORDS.values()):
-        return "the summary names a decision; code writes the decision into the headline"
+        return "the summary names a decision; code decides and writes the headline"
     if not reason_codes and memo.points:
         return "a clean approval has no points"
     for point in memo.points:
@@ -118,12 +126,18 @@ def _memo_problem(
         unrecorded = set(point.codes) - set(reason_codes)
         if unrecorded:
             return f"a point cites unrecorded codes {sorted(unrecorded)}"
-    # Each unknown input needs a point that cites its code and names its record or claim:
+        # A listed ID must be an unknown input whose code this point cites, so the memo
+        # can't attach a record or claim that wasn't found unresolved.
+        cited = {u.source_id for u in uncertainty if u.reason_code in point.codes}
+        unexplained = set(point.source_ids) - cited
+        if unexplained:
+            return f"a point lists source IDs without a cited uncertainty {sorted(unexplained)}"
+    # Each unknown input needs a point that cites its code and lists its record or claim:
     # two unresolved claims share one code, so the code alone can't show both were covered.
     omitted = [
         f"{u.reason_code} for {u.source_id}"
         for u in uncertainty
-        if not any(u.reason_code in p.codes and u.source_id in p.text for p in memo.points)
+        if not any(u.reason_code in p.codes and u.source_id in p.source_ids for p in memo.points)
     ]
     if omitted:
         return f"the memo omits uncertainty reasons {omitted}"
