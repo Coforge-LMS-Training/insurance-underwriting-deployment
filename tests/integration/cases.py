@@ -5,11 +5,11 @@ from pathlib import Path
 from langchain_core.runnables import RunnableConfig
 from pydantic import BaseModel
 
-from tests.fakes import BilledFailure, ScriptedAdapter
+from tests.fakes import BilledFailure, NoResponse, ScriptedAdapter
 from underwriting.errors import StructuredOutputError, build_retry_policy
 from underwriting.graph import CaseState, Dependencies, build_graph, open_checkpointer
 from underwriting.observability import AttemptRecord, Tracer
-from underwriting.policy import load_policy
+from underwriting.policy import Policy, load_policy
 from underwriting.records import ExternalRecords
 from underwriting.schemas import (
     Claim,
@@ -89,7 +89,9 @@ FULL_RUN = (INTAKE_OK, ENRICHMENT_OK, SCORING_OK, MEMO_OK)
 BAD_OUTPUT = StructuredOutputError("bad output")
 
 
-def model(*outcomes: BaseModel | Exception | BilledFailure, delay_s: float = 0) -> ScriptedAdapter:
+def model(
+    *outcomes: BaseModel | Exception | BilledFailure | NoResponse, delay_s: float = 0
+) -> ScriptedAdapter:
     return ScriptedAdapter("opus", list(outcomes), delay_s=delay_s)
 
 
@@ -112,11 +114,12 @@ def dependencies(
     records: ExternalRecords = RECORDS,
     attempts: list[AttemptRecord] | None = None,
     tracer: Tracer | None = None,
+    policy: Policy = POLICY,
 ) -> Dependencies:
     """Dependencies for one run; attempt records go to `attempts` when it is given."""
     sink = attempts if attempts is not None else []
     return Dependencies(
-        policy=POLICY,
+        policy=policy,
         model=scripted or model(*FULL_RUN),
         records=records,
         tracer=tracer or Tracer(write=sink.append),

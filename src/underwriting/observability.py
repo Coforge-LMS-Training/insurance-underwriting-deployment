@@ -39,8 +39,8 @@ class AttemptRecord(BaseModel):
     input: Any
     output: Any = None
     prompt_version: str | None
-    # One entry per model call that reported usage. Empty means no call reported any: the
-    # stage needed no call, or the call was cancelled first (its cost is unknown, not zero).
+    # One entry per model call; a call that got no response has null token counts. Empty
+    # means the stage needed no call, or the call was cancelled first (cost unknown, not zero).
     usage: list[ModelUsage]
     error_type: str | None = None
     error_message: str | None = None

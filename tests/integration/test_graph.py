@@ -25,7 +25,17 @@ from tests.integration.cases import (
 )
 from underwriting.errors import ModelRequestError, ModelUnavailableError
 from underwriting.graph import build_graph, checkpoint_serializer, open_checkpointer
-from underwriting.schemas import StageFailure
+from underwriting.schemas import ClaimFinding, EnrichmentReasoning, StageFailure
+
+# APP-002 declares solid-fuel cooking, so a wood-burning-oven contradiction fails its
+# precondition and is discarded; the discarded finding still names CLM-002-01.
+AGREEING_OVEN = ClaimFinding(
+    category="claim_contradicts_cooking_type",
+    quote="wood-burning oven",
+    field="solid_fuel_cooking",
+    implied_value=True,
+    claim_id="CLM-002-01",
+)
 
 # Handoff: intake -> enrichment
 
@@ -303,6 +313,18 @@ async def test_graph_checkpoint_reads_back_typed_agent_output(tmp_path, field):
         snapshot = await graph.aget_state(config())
 
     assert snapshot.values[field] == final[field]
+
+
+async def test_graph_checkpoint_keeps_the_claim_id_of_a_discarded_enrichment_finding(tmp_path):
+    scripted = model(INTAKE_OK, EnrichmentReasoning(findings=[AGREEING_OVEN]), SCORING_OK, MEMO_OK)
+    async with open_checkpointer(tmp_path / "checkpoints.sqlite") as checkpointer:
+        graph = build_graph(retry_policy=FAST_RETRY, node_timeout_s=5, checkpointer=checkpointer)
+        await graph.ainvoke(state(), config(), context=dependencies(scripted))
+
+        snapshot = await graph.aget_state(config())
+
+    discarded = snapshot.values["enrichment_data"].discarded_findings
+    assert [d.finding.claim_id for d in discarded] == ["CLM-002-01"]
 
 
 class _Unlisted(BaseModel):

@@ -1,7 +1,8 @@
 """The one entry point for a case: run it through the graph, save its result, resume a stopped run.
 
 Each run gets a new run_id and so a new checkpoint thread: it never inherits an earlier run's
-state, and its result file never overwrites another run's.
+state, and its result file never overwrites another run's. A fresh run on a thread that already
+has checkpoints is rejected.
 """
 
 import time
@@ -18,8 +19,24 @@ from underwriting.graph import CaseState, Dependencies
 from underwriting.schemas import FinalRecommendation, RiskAssessment, StageFailure
 
 
-class RunNotResumableError(Exception):
+class RunRejectedError(Exception):
+    """The service refused to start or resume a run; no agent ran."""
+
+
+class RunAlreadyExistsError(RunRejectedError):
+    """A fresh run named a thread that already has checkpoints."""
+
+
+class CaseIdMismatchError(RunRejectedError):
+    """The application names a different case from the one the service was asked to run."""
+
+
+class RunNotResumableError(RunRejectedError):
     """The run has no checkpoint with work left: it never ran, or it already finished."""
+
+
+class PolicyMismatchError(RunNotResumableError):
+    """The run started under a different policy version from the one loaded now."""
 
 
 class RunResult(BaseModel):
@@ -38,7 +55,8 @@ class RunResult(BaseModel):
     escalation_reason: str | None
     failure: StageFailure | None
     started_at: datetime
-    # Measured once for the whole run, not summed from the attempts.
+    # Measured once for the whole run, not summed from the attempts; a recovered result
+    # takes it from the run's first and last checkpoints.
     duration_ms: float
 
 
@@ -61,13 +79,18 @@ async def process_application(
     saves no result; its checkpoints stay, so `resume_run` can finish the run.
     """
     run_id = run_id or str(uuid4())
+    _check_case_id(case_id, raw_application)
+    config = _config(case_id, run_id)
+    # LangGraph would merge the new input into the old thread's state, carrying its decision.
+    if (await graph.aget_state(config)).values:
+        raise RunAlreadyExistsError(f"{case_id} run {run_id} already exists; start a new run_id")
     start: CaseState = {
         "case_id": case_id,
         "run_id": run_id,
         "policy_version": deps.policy.policy_version,
         "raw_application": raw_application,
     }
-    return await _run(graph, start, _config(case_id, run_id), raw_application, deps, results_dir)
+    return await _run(graph, start, config, raw_application, deps, results_dir)
 
 
 async def resume_run(
@@ -82,12 +105,22 @@ async def resume_run(
 
     LangGraph resumes from the latest checkpoint that still has work left, so the stages that
     finished are not run again. When the error handler re-raises, LangGraph writes a last
-    checkpoint with nothing left to do, so that one can't be the starting point.
+    checkpoint with nothing left to do, so that one can't be the starting point. A run that
+    finished but failed to save its result gets the result from its last checkpoint instead.
     """
     config = _config(case_id, run_id)
     latest = await graph.aget_state(config)
-    if not latest.values or latest.values.get("status"):
-        raise RunNotResumableError(f"{case_id} run {run_id} never ran or has already finished")
+    if not latest.values:
+        raise RunNotResumableError(f"{case_id} run {run_id} never ran")
+    if latest.values.get("status"):
+        if result_path(results_dir, case_id, run_id).exists():
+            raise RunNotResumableError(f"{case_id} run {run_id} has already finished")
+        return await _recover_result(graph, config, results_dir)
+    if latest.values["policy_version"] != deps.policy.policy_version:
+        raise PolicyMismatchError(
+            f"{case_id} run {run_id} started under policy {latest.values['policy_version']}, "
+            f"not the loaded {deps.policy.policy_version}"
+        )
     pending = None
     async for snapshot in graph.aget_state_history(config):
         if snapshot.next:
@@ -112,23 +145,62 @@ async def _run(
     started_at, clock = datetime.now(UTC), time.monotonic()
     with deps.tracer.trace_run(case_id, run_id, input=application) as traced_run:
         final = await graph.ainvoke(start, config, context=deps)
-        result = RunResult(
-            case_id=case_id,
-            run_id=run_id,
-            thread_id=thread_id,
+        result = _result(
+            final,
             trace_id=deps.tracer.trace_id(),
-            policy_version=final["policy_version"],
-            status=final["status"],
-            risk_assessment=final.get("risk_assessment"),
-            final_recommendation=final.get("final_recommendation"),
-            escalation_reason=final.get("escalation_reason"),
-            failure=final.get("failure"),
             started_at=started_at,
             duration_ms=(time.monotonic() - clock) * 1000,
         )
         _save(result, results_dir)
         traced_run.output = result
     return result
+
+
+async def _recover_result(
+    graph: CompiledStateGraph, config: RunnableConfig, results_dir: Path
+) -> RunResult:
+    """Save a finished run's result from its checkpoints, without running any agent.
+
+    Its first checkpoint was written as it started and its last as it finished, so they give
+    its timing. The Langfuse trace ID isn't checkpointed; the run's JSONL attempt records hold it.
+    """
+    history = [snapshot async for snapshot in graph.aget_state_history(config)]
+    started_at = datetime.fromisoformat(history[-1].created_at)
+    finished_at = datetime.fromisoformat(history[0].created_at)
+    result = _result(
+        history[0].values,
+        trace_id=None,
+        started_at=started_at,
+        duration_ms=(finished_at - started_at).total_seconds() * 1000,
+    )
+    _save(result, results_dir)
+    return result
+
+
+def _result(
+    final: dict[str, Any], *, trace_id: str | None, started_at: datetime, duration_ms: float
+) -> RunResult:
+    return RunResult(
+        case_id=final["case_id"],
+        run_id=final["run_id"],
+        thread_id=f"{final['case_id']}:{final['run_id']}",
+        trace_id=trace_id,
+        policy_version=final["policy_version"],
+        status=final["status"],
+        risk_assessment=final.get("risk_assessment"),
+        final_recommendation=final.get("final_recommendation"),
+        escalation_reason=final.get("escalation_reason"),
+        failure=final.get("failure"),
+        started_at=started_at,
+        duration_ms=duration_ms,
+    )
+
+
+def _check_case_id(case_id: str, raw_application: dict[str, Any]) -> None:
+    named = raw_application.get("case_id")
+    # A missing or invalid ID is intake's to report, as an incomplete application.
+    if isinstance(named, str) and named.strip() and named != case_id:
+        raise CaseIdMismatchError(f"Asked to run {case_id}, but the application is {named}")
 
 
 def _config(case_id: str, run_id: str) -> RunnableConfig:

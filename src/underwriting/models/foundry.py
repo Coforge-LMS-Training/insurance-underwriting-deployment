@@ -50,12 +50,13 @@ class FoundryAdapter:
             # include_raw=True always returns {"raw", "parsed", "parsing_error"}.
             result = cast(dict[str, Any], await structured.ainvoke(messages))
         # langchain-anthropic re-raises SDK errors as subclasses, so the SDK classes match.
-        # Timeouts are APIConnectionErrors; overloaded (529) and 503 are InternalServerErrors.
-        except (
-            anthropic.APIConnectionError,
-            anthropic.RateLimitError,
-            anthropic.InternalServerError,
-        ) as error:
+        except anthropic.APIConnectionError as error:
+            # A timeout or dropped connection: the request may have been billed, but no
+            # usage came back, so the call is recorded with unknown usage.
+            record_usage(ModelUsage(model=self.deployment, input_tokens=None, output_tokens=None))
+            raise ModelUnavailableError(f"{type(error).__name__}: {error}") from error
+        # Overloaded (529) and 503 are InternalServerErrors; error responses aren't billed.
+        except (anthropic.RateLimitError, anthropic.InternalServerError) as error:
             raise ModelUnavailableError(f"{type(error).__name__}: {error}") from error
         except anthropic.APIStatusError as error:
             # Authentication, permission, unknown deployment, invalid request: retrying won't help.

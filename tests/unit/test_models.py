@@ -6,7 +6,7 @@ import httpx2
 import pytest
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.runnables import RunnableLambda
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from tests.fakes import ERROR_BODY, error_from, messages_response
 from underwriting.config import Settings
@@ -288,6 +288,36 @@ async def test_foundry_adapter_transport_failure_raises_model_unavailable_error(
         await _generate(adapter)
 
 
+@pytest.mark.parametrize(
+    "error_type", [httpx2.ReadTimeout, httpx2.ConnectError], ids=["read_timeout", "connect"]
+)
+async def test_foundry_adapter_transport_failure_records_its_usage_as_unreported(
+    settings, error_type
+):
+    # The request may have reached the model and been billed, but no usage came back.
+    usage = []
+    adapter = _opus(settings, _raising(error_type))
+
+    await error_from(adapter.generate(Answer, PROMPT, record_usage=usage.append))
+
+    assert usage == [ModelUsage(model="claude-opus-5", input_tokens=None, output_tokens=None)]
+
+
+async def test_foundry_adapter_error_response_records_no_usage(settings):
+    # An error response is not billed, so it adds no call to the cost.
+    usage = []
+    adapter = _opus(settings, _status(529, []))
+
+    await error_from(adapter.generate(Answer, PROMPT, record_usage=usage.append))
+
+    assert usage == []
+
+
+def test_model_usage_with_only_one_token_count_is_invalid():
+    with pytest.raises(ValidationError):
+        ModelUsage(model="claude-opus-5", input_tokens=12, output_tokens=None)
+
+
 @pytest.fixture(
     params=[400, 401, 403, 404],
     ids=["400_bad_request", "401_unauthorized", "403_forbidden", "404_unknown_deployment"],
@@ -339,6 +369,20 @@ async def test_build_model_adapter_primary_overloaded_usage_names_fallback_model
     overloaded_primary_run,
 ):
     assert [u.model for u in overloaded_primary_run.usage] == ["claude-sonnet-5"]
+
+
+async def test_build_model_adapter_primary_timeout_usage_lists_both_calls(settings, fake_foundry):
+    settings = settings.model_copy(update={"fallback_model": "claude-sonnet-5"})
+    fake_foundry.timing_out = {"claude-opus-5"}
+    adapter = build_model_adapter(settings, http_client=fake_foundry.client())
+    usage = []
+
+    await adapter.generate(Answer, PROMPT, record_usage=usage.append)
+
+    assert [(u.model, u.input_tokens) for u in usage] == [
+        ("claude-opus-5", None),
+        ("claude-sonnet-5", 12),
+    ]
 
 
 @pytest.fixture

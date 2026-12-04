@@ -11,6 +11,7 @@ from underwriting.models import ModelAdapter, Prompt, UsageSink
 from underwriting.policy import Policy
 from underwriting.schemas import (
     Application,
+    DiscardedFinding,
     IntakeReasoning,
     IntakeResult,
     ValidatedApplication,
@@ -48,7 +49,9 @@ async def intake_agent(
         application=application,
         business_summary=reasoning.business_summary,
         findings=findings,
-        discarded_findings=discarded,
+        discarded_findings=[
+            DiscardedFinding(finding=finding, reason=reason) for finding, reason in discarded
+        ],
         referral_triggers=[stage.raises] if findings else [],
     )
     return IntakeResult(validated_application=validated, validation_issues=[])

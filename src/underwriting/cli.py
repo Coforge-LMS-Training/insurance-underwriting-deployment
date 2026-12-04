@@ -33,7 +33,7 @@ from underwriting.observability import AttemptRecord, Tracer, jsonl_writer
 from underwriting.policy import load_policy
 from underwriting.records import load_records
 from underwriting.service import (
-    RunNotResumableError,
+    RunRejectedError,
     RunResult,
     process_application,
     result_path,
@@ -92,7 +92,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     try:
         return asyncio.run(_run(args, cases, settings, langfuse, callbacks))
-    except RunNotResumableError as error:
+    except RunRejectedError as error:
         errors.print(str(error))
         return 1
     finally:
@@ -215,9 +215,13 @@ def _tokens(attempt: AttemptRecord) -> str:
     if not attempt.usage:
         # The stage made no call, or the call was cancelled: unknown, not zero.
         return "no model usage reported"
-    input_tokens = sum(usage.input_tokens for usage in attempt.usage)
-    output_tokens = sum(usage.output_tokens for usage in attempt.usage)
-    return f"{input_tokens} in / {output_tokens} out tokens"
+    reported = [usage for usage in attempt.usage if usage.reported]
+    input_tokens = sum(usage.input_tokens or 0 for usage in reported)
+    output_tokens = sum(usage.output_tokens or 0 for usage in reported)
+    text = f"{input_tokens} in / {output_tokens} out tokens"
+    if unreported := len(attempt.usage) - len(reported):
+        text += f" + {unreported} call{'s' if unreported > 1 else ''} with usage unreported"
+    return text
 
 
 def _outcome_panel(result: RunResult) -> Panel:
@@ -225,7 +229,15 @@ def _outcome_panel(result: RunResult) -> Panel:
     final = result.final_recommendation
     if final is not None:
         proposal = final.recommendation
-        lines += [f"Decision: {final.decision}", f"Headline: {proposal.headline}"]
+        lines.append(f"Decision: {final.decision}")
+        if final.guardrail_findings:
+            # The proposal's headline names the decision the guardrail rejected.
+            lines += [
+                f"Headline: {final.decision.capitalize()}: the guardrail rejected the proposal",
+                f"Proposed: {proposal.headline}",
+            ]
+        else:
+            lines.append(f"Headline: {proposal.headline}")
         lines.append(f"Reasons: {', '.join(proposal.reason_codes) or 'none'}")
         lines += [f"Request: {request.request}" for request in proposal.information_requests]
         lines += [

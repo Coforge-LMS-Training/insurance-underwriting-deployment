@@ -4,7 +4,7 @@ import re
 from datetime import date
 from typing import Annotated, Any, Literal, Self
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, SerializeAsAny, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
 # Free text with at least one non-whitespace character.
 Text = Annotated[str, Field(pattern=r"\S")]
@@ -104,8 +104,20 @@ class EnrichmentReasoning(_Contract):
 
 
 class DiscardedFinding(_Contract):
-    # SerializeAsAny keeps a ClaimFinding's claim_id when the record is saved.
-    finding: SerializeAsAny[Finding]
+    """An intake finding that failed verification, and why."""
+
+    finding: Finding
+    reason: str
+
+
+class DiscardedClaimFinding(_Contract):
+    """An enrichment finding that failed verification, and why.
+
+    Its own type, not a DiscardedFinding: a checkpoint is rebuilt from the declared field
+    types, so a ClaimFinding held as a Finding would come back without its claim_id.
+    """
+
+    finding: ClaimFinding
     reason: str
 
 
@@ -176,7 +188,7 @@ class EnrichmentData(_Contract):
     claims_in_lookback: list[Claim] | None
     undeclared_claims: int | None
     findings: list[ClaimFinding]
-    discarded_findings: list[DiscardedFinding]
+    discarded_findings: list[DiscardedClaimFinding]
     referral_triggers: list[str]
 
     @property

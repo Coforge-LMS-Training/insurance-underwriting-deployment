@@ -75,6 +75,8 @@ FIRE_UNKNOWN = APP_002_POINTS | {"PRIOR_LOSSES": (10, 20)}
 UNKNOWN_FIRE = UnknownInput(
     rule_id="PRIOR_LOSSES", reason_code="UNC_CLAIM_CAUSE", source_id="CLM-002-01"
 )
+# APP-003 with its fire unclassified: 65-75 lies wholly in the deny band (DOMAIN.md).
+DENY_RANGE = APP_003_POINTS | {"PRIOR_LOSSES": (10, 20)}
 
 
 def _assessment(
@@ -246,6 +248,18 @@ PRECEDENCE_BREACHES = [
         _assessment(knockouts=("KO_NO_FIRE_SUPPRESSION",)),
         (),
     ),
+    # A knockout denies even a score in the approve band.
+    (
+        _proposal("approve", ["KO_ALCOHOL_OVER_50", *LOW_SCORE_REASONS]),
+        _assessment(LOW_SCORE, knockouts=("KO_ALCOHOL_OVER_50",)),
+        (),
+    ),
+    # 65-75 doesn't cross bands: it is a denial, not a range referral.
+    (
+        _proposal("refer", APP_003_REASONS),
+        _assessment(DENY_RANGE, unknowns=(UNKNOWN_FIRE,)),
+        (),
+    ),
 ]
 PRECEDENCE_BREACH_IDS = [
     "approve_in_refer_band",
@@ -253,6 +267,8 @@ PRECEDENCE_BREACH_IDS = [
     "approve_range_across_bands",
     "deny_in_approve_band",
     "refer_despite_knockout",
+    "approve_despite_knockout",
+    "refer_range_in_deny_band",
 ]
 
 
@@ -272,6 +288,62 @@ def test_guardrail_decision_breaking_precedence_is_reported(proposal, assessment
     final = _check(proposal, assessment, enrichment_triggers=triggers)
 
     assert _checks(final) == ["decision_precedence"]
+
+
+# DOMAIN.md's decision precedence, with each expected decision taken from its examples rather
+# than from policy.decide, which recommendation and guardrail share
+
+
+@pytest.mark.parametrize(
+    "proposal, assessment, triggers, expected",
+    [
+        (
+            _proposal("deny", ["KO_NO_FIRE_SUPPRESSION", *LOW_SCORE_REASONS]),
+            _assessment(LOW_SCORE, knockouts=("KO_NO_FIRE_SUPPRESSION",)),
+            (),
+            "deny",
+        ),
+        (
+            _proposal(
+                "deny", ["KO_PROGRAM_ELIGIBILITY", "RT_RECORDS_DISCREPANCY", *APP_002_REASONS]
+            ),
+            _assessment(knockouts=("KO_PROGRAM_ELIGIBILITY",)),
+            ("RT_RECORDS_DISCREPANCY",),
+            "deny",
+        ),
+        (
+            _proposal("refer", [*SPRINKLER_REASONS, "UNC_SPRINKLER_STATUS"]),
+            _assessment(SPRINKLER_UNKNOWN, unknowns=(UNKNOWN_SPRINKLERS,)),
+            (),
+            "refer",
+        ),
+        (
+            _proposal("deny", APP_003_REASONS),
+            _assessment(DENY_RANGE, unknowns=(UNKNOWN_FIRE,)),
+            (),
+            "deny",
+        ),
+        (
+            _proposal("refer", APP_002_REASONS),
+            _assessment(FIRE_UNKNOWN, unknowns=(UNKNOWN_FIRE,)),
+            (),
+            "refer",
+        ),
+    ],
+    ids=[
+        "knockout_outranks_approve_band_score",
+        "knockout_outranks_referral_trigger",
+        "range_30_35_across_bands_refers",
+        "range_65_75_in_deny_band_denies",
+        "range_45_55_in_refer_band_refers",
+    ],
+)
+def test_guardrail_domain_precedence_example_is_final_as_proposed(
+    proposal, assessment, triggers, expected
+):
+    final = _check(proposal, assessment, enrichment_triggers=triggers)
+
+    assert (final.decision, _checks(final)) == (expected, [])
 
 
 # A reason or citation that was not recorded for the case forces a referral

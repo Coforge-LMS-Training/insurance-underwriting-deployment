@@ -28,6 +28,8 @@ OPUS_2000_IN_500_OUT = 0.0225
 OPUS = ModelUsage(model="claude-opus-5", input_tokens=2000, output_tokens=500)
 # (2,000 x $2 + 500 x $10) / 1,000,000
 SONNET = ModelUsage(model="claude-sonnet-5", input_tokens=2000, output_tokens=500)
+# A primary call that timed out: it may have been billed, but reported no tokens.
+OPUS_UNREPORTED = ModelUsage(model="claude-opus-5", input_tokens=None, output_tokens=None)
 
 
 def _attempt(
@@ -83,6 +85,13 @@ def _run(
 # Four successful agent attempts, one model call each.
 FULL_RUN = [_attempt(stage) for stage in ("intake", "enrichment", "risk_scoring", "recommendation")]
 INTAKE, ENRICHMENT, RISK_SCORING, RECOMMENDATION = FULL_RUN
+# Risk scoring's primary timed out and the fallback answered, within one successful attempt.
+FALLBACK_RUN = [
+    INTAKE,
+    ENRICHMENT,
+    _attempt("risk_scoring", usage=[OPUS_UNREPORTED, SONNET]),
+    RECOMMENDATION,
+]
 
 
 def _retried_risk_scoring(first_status: str, first_usage: list[ModelUsage]) -> list[AttemptRecord]:
@@ -123,6 +132,10 @@ def test_call_cost_opus_is_priced_per_million_input_and_output_tokens():
 
 def test_call_cost_fallback_model_is_priced_at_its_own_rate():
     assert call_cost_usd(SONNET) == pytest.approx(0.009)
+
+
+def test_call_cost_unreported_usage_has_no_cost():
+    assert call_cost_usd(OPUS_UNREPORTED) is None
 
 
 def test_call_cost_unpriced_model_raises():
@@ -183,6 +196,25 @@ def test_case_cost_attempt_ending_without_reported_usage_is_unknown(status):
     attempts = _retried_risk_scoring(status, [])
 
     assert case_cost(_run(), attempts).label == "unknown"
+
+
+def test_case_cost_with_an_unreported_fallback_primary_call_is_unknown():
+    assert case_cost(_run(), FALLBACK_RUN).label == "unknown"
+
+
+def test_case_cost_lists_the_unreported_primary_call_and_its_fallback():
+    cost = case_cost(_run(), FALLBACK_RUN)
+
+    assert [(c.stage, c.model, c.cost_usd is None) for c in cost.calls[2:4]] == [
+        ("risk_scoring", "claude-opus-5", True),
+        ("risk_scoring", "claude-sonnet-5", False),
+    ]
+
+
+def test_case_cost_with_an_unreported_call_is_the_known_lower_bound():
+    cost = case_cost(_run(), FALLBACK_RUN)
+
+    assert cost.cost_usd == pytest.approx(3 * OPUS_2000_IN_500_OUT + 0.009)
 
 
 def test_case_cost_counts_input_and_output_tokens():
@@ -310,6 +342,14 @@ def test_latex_table_labels_each_cost():
     table = latex_table(_three_cases(), summarize(_three_cases()))
 
     assert "measured" in table
+
+
+def test_latex_table_marks_an_unreported_call():
+    cases = [case_cost(_run(), FALLBACK_RUN)]
+
+    table = latex_table(cases, summarize(cases))
+
+    assert r"risk\_scoring & 1 & claude-opus-5 & unreported & unreported & unreported" in table
 
 
 def test_latex_table_names_the_dated_pricing_source():
