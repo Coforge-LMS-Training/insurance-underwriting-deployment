@@ -111,7 +111,7 @@ def langfuse_from_env(env: Mapping[str, str]) -> Langfuse | None:
         public_key=public_key,
         secret_key=secret_key,
         base_url=env.get("LANGFUSE_BASE_URL") or env.get("LANGFUSE_HOST"),
-        # Drops the Anthropic SDK's own span, which duplicates the model call.
+        # Drops the provider SDKs' own spans, which duplicate the model call.
         should_export_span=is_langfuse_span,
     )
 

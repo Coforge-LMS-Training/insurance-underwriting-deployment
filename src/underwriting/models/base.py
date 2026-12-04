@@ -22,8 +22,9 @@ class Prompt(BaseModel):
 class ModelUsage(BaseModel):
     """One model call: the model (deployment) it was sent to, its outcome and its tokens.
 
-    `input_tokens` includes any cache tokens, which are also reported separately; prompt
-    caching is disabled, so both cache counts are expected to be zero. Both token counts are
+    `input_tokens` includes any cache tokens, which are also reported separately. Prompt
+    caching is disabled for Claude; OpenAI caches long prompts on its own, so the fallback
+    may report cache reads. Both token counts are
     None when no usage came back: always for an error response or no response at all, which
     may still have been billed, so the call's cost is unknown, not zero.
     """

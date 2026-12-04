@@ -1,7 +1,8 @@
 """The cost report: prices each model call in the JSONL records and measures each case's latency.
 
 Expected costs follow PLAN.md Section 7: (input_tokens x input_price + output_tokens x
-output_price) / 1,000,000, with Opus 5 at $5 / $25 and Sonnet 5 at $2 / $10 per million tokens.
+output_price) / 1,000,000, with Opus 5 at $5 / $25 and gpt-4o at $2.50 / $10 per million tokens;
+gpt-4o's cached input tokens at $1.25.
 """
 
 from datetime import UTC, datetime, timedelta
@@ -26,8 +27,8 @@ START = datetime(2026, 12, 3, 12, 0, 0, tzinfo=UTC)
 # (2,000 x $5 + 500 x $25) / 1,000,000
 OPUS_2000_IN_500_OUT = 0.0225
 OPUS = ModelUsage(model="claude-opus-5", input_tokens=2000, output_tokens=500)
-# (2,000 x $2 + 500 x $10) / 1,000,000
-SONNET = ModelUsage(model="claude-sonnet-5", input_tokens=2000, output_tokens=500)
+# (2,000 x $2.50 + 500 x $10) / 1,000,000
+GPT_4O = ModelUsage(model="gpt-4o", input_tokens=2000, output_tokens=500)
 # A primary call that timed out: it may have been billed, but reported no tokens.
 OPUS_UNREPORTED = ModelUsage(
     model="claude-opus-5", outcome="no_response", input_tokens=None, output_tokens=None
@@ -91,7 +92,7 @@ INTAKE, ENRICHMENT, RISK_SCORING, RECOMMENDATION = FULL_RUN
 FALLBACK_RUN = [
     INTAKE,
     ENRICHMENT,
-    _attempt("risk_scoring", usage=[OPUS_UNREPORTED, SONNET]),
+    _attempt("risk_scoring", usage=[OPUS_UNREPORTED, GPT_4O]),
     RECOMMENDATION,
 ]
 
@@ -133,7 +134,15 @@ def test_call_cost_opus_is_priced_per_million_input_and_output_tokens():
 
 
 def test_call_cost_fallback_model_is_priced_at_its_own_rate():
-    assert call_cost_usd(SONNET) == pytest.approx(0.009)
+    assert call_cost_usd(GPT_4O) == pytest.approx(0.01)
+
+
+def test_call_cost_openai_cached_input_is_priced_at_the_cached_rate():
+    # OpenAI caches long prompts on its own: 1,000 of the 2,000 input tokens were cached.
+    # (1,000 x $2.50 + 1,000 x $1.25 + 500 x $10) / 1,000,000
+    usage = GPT_4O.model_copy(update={"cache_read_tokens": 1000})
+
+    assert call_cost_usd(usage) == pytest.approx(0.00875)
 
 
 def test_call_cost_unreported_usage_has_no_cost():
@@ -219,14 +228,14 @@ def test_case_cost_lists_the_unreported_primary_call_and_its_fallback():
 
     assert [(c.stage, c.model, c.cost_usd is None) for c in cost.calls[2:4]] == [
         ("risk_scoring", "claude-opus-5", True),
-        ("risk_scoring", "claude-sonnet-5", False),
+        ("risk_scoring", "gpt-4o", False),
     ]
 
 
 def test_case_cost_with_an_unreported_call_is_the_known_lower_bound():
     cost = case_cost(_run(), FALLBACK_RUN)
 
-    assert cost.cost_usd == pytest.approx(3 * OPUS_2000_IN_500_OUT + 0.009)
+    assert cost.cost_usd == pytest.approx(3 * OPUS_2000_IN_500_OUT + 0.01)
 
 
 def test_case_cost_counts_input_and_output_tokens():
@@ -236,13 +245,13 @@ def test_case_cost_counts_input_and_output_tokens():
 
 
 def test_case_cost_lists_each_call_with_its_stage_attempt_and_model():
-    attempts = [_attempt("intake", status="error"), _attempt("intake", attempt=2, usage=[SONNET])]
+    attempts = [_attempt("intake", status="error"), _attempt("intake", attempt=2, usage=[GPT_4O])]
 
     cost = case_cost(_run(), attempts)
 
     assert [(c.stage, c.attempt, c.model) for c in cost.calls] == [
         ("intake", 1, "claude-opus-5"),
-        ("intake", 2, "claude-sonnet-5"),
+        ("intake", 2, "gpt-4o"),
     ]
 
 

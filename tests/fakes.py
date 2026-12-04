@@ -68,6 +68,74 @@ class FakeFoundry:
         return httpx2.AsyncClient(transport=httpx2.MockTransport(self.handle))
 
 
+def openai_response(
+    text: str,
+    *,
+    incomplete_reason: str | None = None,
+    refusal: bool = False,
+    cached_tokens: int = 0,
+) -> dict:
+    """An OpenAI Responses API response, as the API returns it."""
+    content = (
+        {"type": "refusal", "refusal": text}
+        if refusal
+        else {"type": "output_text", "text": text, "annotations": []}
+    )
+    status = "incomplete" if incomplete_reason else "completed"
+    return {
+        "id": "resp_test",
+        "object": "response",
+        "created_at": 0,
+        "status": status,
+        "incomplete_details": {"reason": incomplete_reason} if incomplete_reason else None,
+        "model": "gpt-4o-2024-08-06",
+        "output": [
+            {
+                "type": "message",
+                "id": "msg_test",
+                "status": status,
+                "role": "assistant",
+                "content": [content],
+            }
+        ],
+        "usage": {
+            "input_tokens": 12,
+            "input_tokens_details": {"cached_tokens": cached_tokens},
+            "output_tokens": 5,
+            "output_tokens_details": {"reasoning_tokens": 0},
+            "total_tokens": 17,
+        },
+        "parallel_tool_calls": True,
+        "tool_choice": "auto",
+        "tools": [],
+    }
+
+
+OPENAI_ERROR_BODY = {"error": {"message": "simulated", "type": "server_error", "code": None}}
+
+
+@dataclass
+class FakeOpenAI:
+    """The OpenAI endpoint: answers with `status` and `body`, or no response at all when
+    `timing_out` is set. Keeps every request body."""
+
+    status: int = 200
+    body: dict = field(default_factory=lambda: openai_response('{"answer": 4}'))
+    timing_out: bool = False
+    requests: list[dict] = field(default_factory=list)
+
+    def handle(self, request: httpx2.Request) -> httpx2.Response:
+        self.requests.append(json.loads(request.content))
+        if self.timing_out:
+            raise httpx2.ReadTimeout("simulated", request=request)
+        if self.status != 200:
+            return httpx2.Response(self.status, json=OPENAI_ERROR_BODY)
+        return httpx2.Response(200, json=self.body)
+
+    def client(self) -> httpx2.AsyncClient:
+        return httpx2.AsyncClient(transport=httpx2.MockTransport(self.handle))
+
+
 @dataclass(frozen=True)
 class BilledFailure:
     """A scripted call that was billed and then failed, like an invalid structured output."""

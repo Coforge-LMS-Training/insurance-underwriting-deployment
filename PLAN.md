@@ -1,10 +1,10 @@
 # Implementation Plan — Multi-Agent Underwriting Pipeline
 
-**Status:** Phases 0–2 complete (setup, state and memory design, the four agents); Phase 3 (pipeline with tracing) built and run live: four agents, guardrail, checkpoints, tracing, service and CLI. Phase 3 screenshots and report section pending.
+**Status:** Implementation for Phases 0–3 is complete, including the four-agent pipeline and live runs. Report evidence for these phases is pending. Phase 4 has a cost report and needs cost-completeness verification and written analysis. Phase 5 failure demonstration and Phase 6 submission remain.
 **Companion files:**
 - `DOMAIN.md`: the business domain (restaurant BOP underwriting), what each agent does in business terms, the policy explained, and a full worked example. Read it before working on agents, prompts or policy.
 - `data/policy_v1.json`: the authoritative underwriting rules.
-- `assignment.md`: lab requirements, rubric, the evidence protocol and tracker for the LaTeX report.
+- `assignment.md`: intended home for the lab requirements, rubric, evidence protocol and LaTeX report tracker. The file is missing from this checkout and needs to be restored or recreated before tracking evidence.
 - `AGENTS.md`: working rules for coding agents.
 
 ## 1. Objective and scope
@@ -25,17 +25,17 @@ The deliverable is a local, CLI-driven application using shared case state and c
 |---|---|---|
 | Runtime | Python 3.12, uv, committed `uv.lock` | Reproducible environment |
 | Orchestration | LangGraph `StateGraph` >=1.2, pinned | Explicit workflow with native retry policies, node timeouts and error handlers |
-| State and contracts | Pydantic `CaseState` and typed agent I/O models | Validated, explicit contracts |
+| State and contracts | `TypedDict` `CaseState` and Pydantic agent I/O models | Explicit state fields and validated agent contracts |
 | Graph persistence | `langgraph-checkpoint-sqlite` (`AsyncSqliteSaver`) | Per-case checkpoints of graph state |
-| LLM | Claude Opus 5 in Microsoft Foundry, with Claude Sonnet 5 as a fallback deployment, behind a `ModelAdapter` interface (Section 5, `models/`). The Foundry adapter uses `langchain-anthropic` `ChatAnthropic` given injected `AsyncAnthropicFoundry`/`AnthropicFoundry` clients (`max_retries=0`, request timeout below the node timeout), `effort` set explicitly | Agents see only the adapter, so a provider swap or a fake never touches them; LangGraph owns retries so they don't multiply; Foundry needs its own SDK client class |
+| LLM | Claude Opus 5 in Microsoft Foundry, with OpenAI gpt-4o as the fallback model, behind a `ModelAdapter` interface (Section 5, `models/`). One `ChatModelAdapter` serves both providers; each supplies its LangChain chat model and its SDK's error classes. Foundry uses `langchain-anthropic` `ChatAnthropic` given injected `AsyncAnthropicFoundry`/`AnthropicFoundry` clients, `effort` set explicitly; OpenAI uses `langchain-openai` `ChatOpenAI` on the Responses API with `store=False`. Both have `max_retries=0` and a request timeout below the node timeout | Agents see only the adapter, so a provider swap or a fake never touches them; LangGraph owns retries so they don't multiply; Foundry needs its own SDK client class; a fallback on another provider survives a Foundry outage |
 | Structured output | `with_structured_output(..., method="json_schema", include_raw=True)` (Claude structured outputs; Claude Opus 5 thinks by default, and a forced tool call, which the default `function_calling` method sends, doesn't work with thinking); record `raw.usage_metadata` first; then accept only `stop_reason` `end_turn` and validate the raw text against the schema (`model_validate_json`), raising `StructuredOutputError` otherwise. LangChain's `parsed` result isn't used: its parser repairs truncated JSON, so a cut-off answer would pass with its missing parts dropped | Typed output plus usage metadata; `include_raw=True` does not raise on parse failure by itself, and an invalid response is still billed |
 | Prompts | Versioned files in `src/underwriting/prompts/`; `prompt_version` recorded per attempt | Every output traces back to the prompt that produced it |
 | External data | Injected provider functions over JSON fixtures for two required sources, property records and claims history, both looked up by `business_id` (`DOMAIN.md` Section 5) | Swap for real services later without touching agent logic |
 | Tracing | Langfuse Cloud `CallbackHandler` (`langfuse.langchain`), OpenTelemetry-based | Visual case-level traces with token usage |
-| Structured logging | Python `logging` with one small JSON formatter: logger `underwriting.attempts` writes attempt records to `artifacts/traces.jsonl`; logger `underwriting` writes operational events (run start/end, escalations, technical failures) to stderr | One mechanism for both evidence and operations; correlation IDs on every line; no extra dependency |
+| Structured tracing | `observability.py` writes JSONL attempt and run records to `artifacts/traces.jsonl` | Correlated evidence for cost and latency without an extra dependency |
 | CLI | `argparse` + Rich | Run cases, print traces and cost summaries |
 | Testing / CI | pytest, pytest-asyncio, Ruff, GitHub Actions | Deterministic offline tests and lint gates |
-| Submission report | LaTeX (`report/report.tex`, local only), built locally with `tectonic report/report.tex`; one section per deliverable item; images from `report/screenshots/` | Updated at the end of every phase, so the PDF grows with the work; generated tables come straight from trace data; nothing in `report/` is committed |
+| Submission report | LaTeX (`report/report.tex`, local only), built locally with `tectonic report/report.tex`; one section per deliverable item; screenshots from `report/screenshots/` for terminal output and Langfuse; code as listings read from the source files | Updated at the end of every phase, so the PDF grows with the work; generated tables come straight from trace data; nothing in `report/` is committed |
 
 Async throughout (`ainvoke`, async agents and nodes): LangGraph node timeouts apply only to async nodes. Model ID, timeouts and max output tokens are configurable. Credentials come from environment variables; never commit secrets or checkpoint files.
 
@@ -165,8 +165,8 @@ The 3-year claims lookback is measured from `submitted_on`. Knockouts and referr
 
 - **Endpoint:** Claude in Microsoft Foundry, API-key authentication (`ANTHROPIC_FOUNDRY_API_KEY` plus `ANTHROPIC_FOUNDRY_RESOURCE` or `ANTHROPIC_FOUNDRY_BASE_URL`). The `model` parameter is the Foundry deployment name (`UNDERWRITING_MODEL`, default `claude-opus-5`, the deployment on the project's Foundry resource).
 - **Model:** Claude Opus 5. Thinking is on by default and left on; `effort` is set explicitly (`medium`, configurable). No `temperature`/`top_p`/`top_k` (rejected) and no forced tool choice (incompatible with thinking).
-- **Fallback model:** Claude Sonnet 5, a second deployment on the same Foundry resource (`UNDERWRITING_FALLBACK_MODEL`, default `claude-sonnet-5`). `FallbackAdapter` calls it only when the primary is unavailable (`ModelUnavailableError`: timeout, connection error, 429, 5xx). Invalid output is retried on the primary, and rejected requests (`ModelRequestError`: bad key, unknown deployment, invalid request) are never retried or sent to the fallback, so a misconfiguration isn't hidden. Usage names the model that answered, so each call is priced at its own rate. The fallback covers a primary deployment problem, not a full Foundry outage.
-- **Pricing (dated source):** Opus 5 $5 input / $25 output, Sonnet 5 $2 input / $10 output per million tokens. Foundry bills Anthropic's standard per-model rates through the Azure Marketplace in Claude Consumption Units ($0.01 each); US Data Zone deployments cost 1.1x. Source: [platform.claude.com pricing, "Claude in Microsoft Foundry pricing"](https://platform.claude.com/docs/en/about-claude/pricing#claude-in-microsoft-foundry-pricing), checked 2026-12-02.
+- **Fallback model:** OpenAI gpt-4o (`OPENAI_API_KEY`; `UNDERWRITING_FALLBACK_MODEL`, default `gpt-4o`), always on. A different provider, so the fallback still answers when Foundry itself is down. `FallbackAdapter` calls it only when the primary is unavailable (`ModelUnavailableError`: timeout, connection error, 429, 5xx). Invalid output is retried on the primary, and rejected requests (`ModelRequestError`: bad key, unknown deployment, invalid request) are never retried or sent to the fallback, so a misconfiguration isn't hidden. Usage names the model that answered, so each call is priced at its own rate. OpenAI's deprecations page lists gpt-4o's API shutdown for 14 Jan 2027; set `UNDERWRITING_FALLBACK_MODEL` and its price before then.
+- **Pricing (dated source):** Opus 5 $5 input / $25 output per million tokens. Foundry bills Anthropic's standard per-model rates through the Azure Marketplace in Claude Consumption Units ($0.01 each); US Data Zone deployments cost 1.1x. Source: [platform.claude.com pricing, "Claude in Microsoft Foundry pricing"](https://platform.claude.com/docs/en/about-claude/pricing#claude-in-microsoft-foundry-pricing), checked 2026-12-02. gpt-4o $2.50 input / $1.25 cached input / $10 output per million tokens; OpenAI caches long prompts automatically, so the fallback's cached input tokens are priced at the cached rate. Source: [openai.com API pricing](https://openai.com/api/pricing/), checked 2026-12-04.
 - **Timeouts:** 45-second request timeout on the SDK client, 100-second node run timeout (a timed-out primary request plus the fallback request must fit inside it: 2 × 45 < 100, enforced in `config.py`), 16,000 max output tokens; all configurable.
 - **Refusals:** server-side `fallbacks` isn't available on Foundry. A `refusal` stop reason produces no parsed output, so it raises `StructuredOutputError`: retried, then escalated as an operational failure.
 
@@ -200,8 +200,12 @@ underwriting-pipeline/
 │   ├── records.py             # external property and claims records
 │   ├── models/                # model adapters; agents see only ModelAdapter, Prompt, ModelUsage
 │   │   ├── base.py            # the ModelAdapter interface and its types
-│   │   ├── foundry.py         # Claude in Foundry adapter, error translation, build_model_adapter
-│   │   └── fallback.py        # primary, then fallback when the primary is unavailable
+│   │   ├── chat.py            # ChatModelAdapter: one structured call, provider errors translated
+│   │   ├── foundry.py         # the primary: Claude in Foundry
+│   │   ├── openai.py          # the fallback: OpenAI gpt-4o
+│   │   ├── fallback.py        # primary, then fallback when the primary is unavailable
+│   │   ├── faults.py          # fault injection for the failure demonstration
+│   │   └── factory.py         # build_model_adapter: primary, fallback and any fault
 │   ├── policy.py              # loads and validates policy_v1.json
 │   ├── errors.py              # error types and retry predicate
 │   ├── graph.py
@@ -235,7 +239,7 @@ Inputs are JSON fixtures committed to git; SQLite holds only LangGraph checkpoin
 
 Phases follow the lab's Parts 1–6 and its suggested build order: the state design is decided and committed before any orchestration code; each agent is built and tested on its own; two agents are connected before the rest; tracing starts with the first connection; failure handling comes last. Phase N implements Part N. Phase 0 is setup.
 
-**The report is built as we go.** At the end of every phase, the agent lists the screenshots needed and their file names; the user takes them and saves them in `report/screenshots/`; the agent then updates that phase's section of `report/report.tex` and rebuilds `report/report.pdf`, so the PDF is always a correct partial submission. Everything in `report/` stays local and is never committed. A phase is not done until its report section renders with real screenshots. The detailed steps are in the evidence protocol in `assignment.md`.
+**The report is built as we go.** At the end of every phase, the agent lists the screenshots needed and their file names; the user takes them and saves them in `report/screenshots/`; the agent then updates that phase's section of `report/report.tex` and rebuilds `report/report.pdf`, so the PDF is always a correct partial submission. Everything in `report/` stays local and is never committed. A phase is not done until its report section renders with its real screenshots and code listings. The detailed steps are in the evidence protocol in `assignment.md`.
 
 Work test-first: write the failing test, make the smallest change that passes, run tests and Ruff.
 
@@ -268,8 +272,8 @@ Work test-first: write the failing test, make the smallest change that passes, r
   - a bad structured response yields `parsing_error`, its usage is recorded, and the adapter then raises `StructuredOutputError`;
   - cache creation and cache read token counts in `usage_metadata` are zero;
   - which exception classes `langchain-anthropic` raises for timeout, connection, rate-limit, 5xx and authentication errors, and that the adapter translates them into `ModelUnavailableError` or `ModelRequestError`;
-  - an unavailable primary deployment falls back to the fallback deployment, and usage names the model that answered;
-  - `AsyncSqliteSaver` readback and the Langfuse callback, with one small live call through the adapter, and one direct call to the fallback deployment.
+  - an unavailable primary deployment falls back to the OpenAI fallback model, and usage names the model that answered;
+  - `AsyncSqliteSaver` readback and the Langfuse callback, with one small live call through the adapter, and one direct call to the fallback model.
 
 **Exit gate:** design committed first, smoke checks pass, CI green, the skeleton report builds.
 
@@ -280,7 +284,7 @@ The lab asks for two things: the choice (shared state or message passing) with i
 - [x] Confirm `PLAN.md` Section 3 (state decision, alternative considered, memory) and Section 4 (agent contracts) are final, and that the CaseState table shows which stage writes and reads each field.
 - [x] Any change after the first commit is a separate, clearly described commit, so the history still shows the design preceded the code.
 
-**Report, section 1:** screenshots of the state decision and rationale; the memory paragraph; the CaseState read/write table; the agent contracts table (reads and produces); `git log` showing the design commit before the first code commit.
+**Report, section 1:** written in the report itself, not screenshotted: the state decision and its comparison with message passing, memory, the agent contracts and the CaseState read/write table as LaTeX tables, and a generated `git log` excerpt showing the design commit before the first code commit.
 
 **What earns the points (8):** an explicit choice; reasoning that compares it with the alternative; per-agent reads and writes; visible proof it came before implementation.
 
@@ -329,8 +333,10 @@ Follow the lab's order: connect two agents, add tracing, confirm a clear trace, 
 ### Phase 4 — Part 4: Cost and latency budgeting
 
 - [x] `scripts/cost_report.py` reads the JSONL records and writes `report/generated/cost_table.tex` (included in section 6) and a terminal summary. Numbers go straight from traces into the report, never typed by hand.
-- [x] Per case: model, dated pricing source, per-call tokens, cost labeled measured or unknown (an attempt that ended without reporting usage makes the case cost a lower bound), and end-to-end latency; plus mean and range across the three cases.
+- [x] Per case: model, dated pricing source, reported tokens, cost labeled measured or unknown, and end-to-end latency; plus mean and range across the three cases. The current completeness check has the fallback gap described below.
 - [x] Cross-check against Langfuse and explain any difference.
+- [ ] Record every provider call's deployment, outcome and nullable usage, including a failed primary followed by a successful fallback. A run with unreported usage is labeled unknown and its known cost is a lower bound; cover this case in the cost-report tests.
+- [ ] Restore or recreate `assignment.md` as the evidence tracker before recording report evidence.
 - [ ] Write the analysis in section 6: compare the measured numbers with stated assumed budgets for a real-time and an overnight batch use case, name the bottleneck, give a specific conclusion, and note that three samples don't establish production percentiles.
 
 **Exit gate:** reproducible numbers and a justified conclusion.
@@ -341,11 +347,11 @@ Follow the lab's order: connect two agents, add tracing, confirm a clear trace, 
 
 ### Phase 5 — Part 5: Simulate and handle a failure
 
-- [ ] Retry policies with the explicit predicate, node run timeouts and error handlers on every LLM node (Section 8).
-- [ ] Fault injection in the model factory, wrapping the whole adapter (primary and fallback) so the fallback can't rescue an injected fault, scoped to APP-002's risk scoring call, set by environment variable: transient mode (fails N times, then succeeds) and persistent mode. Raise `InjectedTimeout`, not the built-in `TimeoutError`.
-- [ ] Failed attempts recorded in JSONL; unavailable usage recorded as unknown, not zero.
-- [ ] Non-retryable failures (authentication, configuration, programming errors) are not retried, are re-raised by the handler, and are recorded by the service as technical failures, not referrals; tested.
-- [ ] Must-have failure tests (Section 9).
+- [x] Retry policies with the explicit predicate, node run timeouts and error handlers on every LLM node (Section 8).
+- [x] Fault injection in the model factory, wrapping the whole adapter (primary and fallback) so the fallback can't rescue an injected fault, scoped to APP-002's risk scoring call, set by environment variable: transient mode (fails N times, then succeeds) and persistent mode. Raise `InjectedTimeout`, not the built-in `TimeoutError`.
+- [x] Failed attempts recorded in JSONL; unavailable usage recorded as unknown, not zero.
+- [x] Non-retryable failures (authentication, configuration, programming errors) are not retried, are re-raised by the handler, and are recorded by the service as technical failures, not referrals; tested.
+- [x] Must-have failure tests (Section 9).
 - [ ] CLI runs of both modes, screenshotted into `report/screenshots/`: visible attempts with timing, escalation reason, final human-review status, no crash, and no recommendation produced in persistent mode.
 - [ ] Rerun the three normal cases; if behavior changed, refresh the cost report and mark affected report sections `stale`.
 
@@ -378,9 +384,11 @@ One JSONL record per agent attempt, plus a run-level summary. Monotonic clocks f
 | `case_id`, `run_id`, `thread_id`, `trace_id`, `stage`, `attempt` | Correlation; `attempt` from `runtime.execution_info.node_attempt` |
 | `started_at`, `ended_at`, `duration_ms`, `status` | Timing and outcome: `success`, `error` or `cancelled` |
 | `input`, `output` | Business data in and out; null output on failure |
-| `prompt_version`, `usage` | The prompt used, and one `ModelUsage` (model, input and output tokens, cache counts) per model call. An empty list means no call reported usage: the stage made none, or its call was cancelled (cost unknown, not zero) |
+| `prompt_version`, `usage` | The prompt used, and one `ModelUsage` (model, input and output tokens, cache counts) per call that reported usage. An empty list means no call reported usage: the stage made none, or its call was cancelled. |
 | `error_type`, `error_message`, `retryable` | Failure diagnosis |
-| (cost) | Not stored per record: `cost_report.py` prices each `usage` entry by its model, so prices live in one place, and labels each cost `measured` (every call reported its tokens) or `unknown` (an attempt ended without reporting them) |
+| (cost) | Not stored per record: `cost_report.py` prices each `usage` entry by its model. The intended labels are `measured` when every call reported tokens and `unknown` when any call did not. The current implementation needs the Phase 4 fallback fix to support those labels reliably. |
+
+**Cost completeness gap:** the current `usage` list contains only calls that reported usage. A successful fallback can hide an unreported primary call, so the current report can incorrectly label that run measured. Add the per-call record and cost-report check listed in Phase 4 before relying on measured labels for fallback runs.
 
 **Langfuse.** One trace per run: `Tracer.trace_run` opens a root observation named after the case, each agent attempt is an `agent` observation with its business input and output, and Langfuse's LangChain handler, attached to the chat model in the model factory, adds the model call as a `generation` with its tokens underneath. Attaching the handler to the model, not to the graph's run config, keeps LangGraph's and LangChain's internal steps out of the trace; `should_export_span=is_langfuse_span` drops the Anthropic SDK's duplicate OpenTelemetry span.
 
@@ -459,6 +467,7 @@ CI runs the offline, deterministic tests on every push and pull request. Live-mo
 - [LangGraph nodes](https://docs.langchain.com/oss/python/langgraph/graph-api-nodes): `add_node(retry_policy=..., timeout=..., error_handler=...)`.
 - [AsyncSqliteSaver](https://reference.langchain.com/python/langgraph.checkpoint.sqlite/aio/AsyncSqliteSaver).
 - [ChatAnthropic structured output](https://reference.langchain.com/python/langchain-anthropic/chat_models/ChatAnthropic/with_structured_output).
+- [ChatOpenAI](https://reference.langchain.com/python/langchain-openai/chat_models/ChatOpenAI) and [OpenAI model deprecations](https://platform.openai.com/docs/deprecations).
 - [Langfuse LangGraph integration](https://langfuse.com/integrations/frameworks/langgraph).
 - [Langfuse token and cost tracking](https://langfuse.com/docs/observability/features/token-and-cost-tracking).
 - [Anthropic — Building Effective Agents](https://www.anthropic.com/engineering/building-effective-agents) (assigned reading).

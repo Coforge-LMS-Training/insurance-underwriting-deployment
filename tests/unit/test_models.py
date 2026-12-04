@@ -1,4 +1,4 @@
-"""The Foundry adapter and the factory: real SDK and LangChain, fake endpoint."""
+"""The Foundry adapter and the factory: real SDKs and LangChain, fake endpoints."""
 
 from typing import NamedTuple
 
@@ -11,6 +11,7 @@ from pydantic import BaseModel, ValidationError
 from tests.fakes import ERROR_BODY, error_from, messages_response
 from underwriting.config import Settings
 from underwriting.errors import (
+    ConfigurationError,
     InjectedTimeout,
     ModelRequestError,
     ModelUnavailableError,
@@ -18,7 +19,8 @@ from underwriting.errors import (
     is_retryable,
 )
 from underwriting.models import ModelAdapter, ModelUsage, Prompt, build_model_adapter
-from underwriting.models.foundry import FoundryAdapter, build_foundry_adapter
+from underwriting.models.chat import ChatModelAdapter
+from underwriting.models.foundry import build_foundry_adapter
 from underwriting.schemas import ScoringReasoning
 
 
@@ -55,8 +57,8 @@ class _RecordModelStarts(BaseCallbackHandler):
         self.started += 1
 
 
-def _opus(settings: Settings, client: httpx2.AsyncClient) -> FoundryAdapter:
-    return build_foundry_adapter(settings, "claude-opus-5", http_client=client)
+def _opus(settings: Settings, client: httpx2.AsyncClient) -> ChatModelAdapter:
+    return build_foundry_adapter(settings, http_client=client)
 
 
 async def _generate(adapter: ModelAdapter) -> Answer:
@@ -122,7 +124,7 @@ async def test_foundry_adapter_valid_response_records_usage(valid_call):
 
 
 @pytest.fixture
-def invalid_response_adapter(settings, fake_foundry) -> FoundryAdapter:
+def invalid_response_adapter(settings, fake_foundry) -> ChatModelAdapter:
     fake_foundry.body = messages_response("not json at all", input_tokens=20, output_tokens=7)
     return _opus(settings, fake_foundry.client())
 
@@ -147,7 +149,7 @@ async def test_foundry_adapter_invalid_response_records_usage_before_raising(
 # JSON cut off mid-object. LangChain's parser repairs partial JSON, so this would otherwise
 # pass as a complete answer.
 @pytest.fixture(params=["max_tokens", "end_turn"], ids=["max_tokens", "end_turn"])
-def truncated_response_adapter(request, settings, fake_foundry) -> FoundryAdapter:
+def truncated_response_adapter(request, settings, fake_foundry) -> ChatModelAdapter:
     fake_foundry.body = messages_response('{"answer": 4', input_tokens=20, output_tokens=7) | {
         "stop_reason": request.param
     }
@@ -177,7 +179,7 @@ async def test_foundry_adapter_max_tokens_stop_with_complete_json_raises_structu
     fake_foundry.body = messages_response('{"answer": 4}') | {"stop_reason": "max_tokens"}
     adapter = _opus(settings, fake_foundry.client())
 
-    with pytest.raises(StructuredOutputError, match="stop_reason=max_tokens"):
+    with pytest.raises(StructuredOutputError, match="length"):
         await _generate(adapter)
 
 
@@ -185,7 +187,7 @@ async def test_foundry_adapter_refusal_raises_structured_output_error(settings, 
     fake_foundry.body = messages_response("") | {"content": [], "stop_reason": "refusal"}
     adapter = _opus(settings, fake_foundry.client())
 
-    with pytest.raises(StructuredOutputError, match="stop_reason=refusal"):
+    with pytest.raises(StructuredOutputError, match="refusal"):
         await _generate(adapter)
 
 
@@ -359,16 +361,26 @@ async def test_foundry_adapter_rejected_status_sends_one_request(rejected_call):
 # --- build_model_adapter ----------------------------------------------------------------
 
 
+def _model(settings: Settings, fake_foundry, fake_openai, **options) -> ModelAdapter:
+    """Claude in Foundry with the OpenAI fallback, both behind fake endpoints."""
+    return build_model_adapter(
+        settings,
+        http_client=fake_foundry.client(),
+        openai_http_client=fake_openai.client(),
+        **options,
+    )
+
+
 @pytest.fixture
-async def overloaded_primary_run(settings, fake_foundry) -> _FallbackRun:
-    settings = settings.model_copy(update={"fallback_model": "claude-sonnet-5"})
+async def overloaded_primary_run(settings, fake_foundry, fake_openai) -> _FallbackRun:
     fake_foundry.failing = {"claude-opus-5": 529}
-    adapter = build_model_adapter(settings, http_client=fake_foundry.client())
+    adapter = _model(settings, fake_foundry, fake_openai)
     usage = []
 
     result = await adapter.generate(Answer, PROMPT, record_usage=usage.append)
 
-    return _FallbackRun(result, [body["model"] for body in fake_foundry.requests], usage)
+    requested = [body["model"] for body in [*fake_foundry.requests, *fake_openai.requests]]
+    return _FallbackRun(result, requested, usage)
 
 
 async def test_build_model_adapter_primary_overloaded_returns_fallback_answer(
@@ -377,10 +389,10 @@ async def test_build_model_adapter_primary_overloaded_returns_fallback_answer(
     assert overloaded_primary_run.result == Answer(answer=4)
 
 
-async def test_build_model_adapter_primary_overloaded_calls_primary_then_fallback(
+async def test_build_model_adapter_primary_overloaded_calls_primary_then_openai_fallback(
     overloaded_primary_run,
 ):
-    assert overloaded_primary_run.requested_models == ["claude-opus-5", "claude-sonnet-5"]
+    assert overloaded_primary_run.requested_models == ["claude-opus-5", "gpt-4o"]
 
 
 async def test_build_model_adapter_primary_overloaded_usage_lists_both_calls(
@@ -388,54 +400,45 @@ async def test_build_model_adapter_primary_overloaded_usage_lists_both_calls(
 ):
     assert [(u.model, u.outcome) for u in overloaded_primary_run.usage] == [
         ("claude-opus-5", "error_response"),
-        ("claude-sonnet-5", "response"),
+        ("gpt-4o", "response"),
     ]
 
 
-async def test_build_model_adapter_primary_timeout_usage_lists_both_calls(settings, fake_foundry):
-    settings = settings.model_copy(update={"fallback_model": "claude-sonnet-5"})
+async def test_build_model_adapter_primary_timeout_usage_lists_both_calls(
+    settings, fake_foundry, fake_openai
+):
     fake_foundry.timing_out = {"claude-opus-5"}
-    adapter = build_model_adapter(settings, http_client=fake_foundry.client())
+    adapter = _model(settings, fake_foundry, fake_openai)
     usage = []
 
     await adapter.generate(Answer, PROMPT, record_usage=usage.append)
 
-    assert [(u.model, u.input_tokens) for u in usage] == [
-        ("claude-opus-5", None),
-        ("claude-sonnet-5", 12),
-    ]
+    assert [(u.model, u.input_tokens) for u in usage] == [("claude-opus-5", None), ("gpt-4o", 12)]
 
 
-@pytest.fixture
-def no_fallback_adapter(settings, fake_foundry) -> ModelAdapter:
-    fake_foundry.failing = {"claude-opus-5": 529}
-    return build_model_adapter(settings, http_client=fake_foundry.client())
-
-
-async def test_build_model_adapter_no_fallback_primary_overloaded_raises_unavailable(
-    no_fallback_adapter,
+async def test_build_model_adapter_answering_primary_never_calls_the_fallback(
+    settings, fake_foundry, fake_openai
 ):
-    with pytest.raises(ModelUnavailableError):
-        await _generate(no_fallback_adapter)
+    adapter = _model(settings, fake_foundry, fake_openai)
+
+    await _generate(adapter)
+
+    assert fake_openai.requests == []
 
 
-async def test_build_model_adapter_no_fallback_primary_overloaded_calls_only_primary(
-    no_fallback_adapter, fake_foundry
-):
-    await error_from(_generate(no_fallback_adapter))
+async def test_build_model_adapter_without_openai_key_raises_configuration_error(settings):
+    settings = settings.model_copy(update={"openai_api_key": None})
 
-    assert len(fake_foundry.requests) == 1
+    with pytest.raises(ConfigurationError):
+        build_model_adapter(settings)
 
 
 # --- build_model_adapter: fault injection (PLAN.md Phase 5) ------------------------------
 
 
-def _faulted(settings: Settings, fake_foundry, case_id: str) -> ModelAdapter:
-    # With a fallback configured, so the test also shows the fallback can't rescue the fault.
-    settings = settings.model_copy(
-        update={"fault_mode": "persistent", "fallback_model": "claude-sonnet-5"}
-    )
-    return build_model_adapter(settings, case_id=case_id, http_client=fake_foundry.client())
+def _faulted(settings: Settings, fake_foundry, fake_openai, case_id: str) -> ModelAdapter:
+    settings = settings.model_copy(update={"fault_mode": "persistent"})
+    return _model(settings, fake_foundry, fake_openai, case_id=case_id)
 
 
 async def _score(adapter: ModelAdapter) -> ScoringReasoning:
@@ -443,34 +446,38 @@ async def _score(adapter: ModelAdapter) -> ScoringReasoning:
 
 
 async def test_build_model_adapter_fault_mode_times_out_app_002_risk_scoring(
-    settings, fake_foundry
+    settings, fake_foundry, fake_openai
 ):
-    adapter = _faulted(settings, fake_foundry, "APP-002")
+    adapter = _faulted(settings, fake_foundry, fake_openai, "APP-002")
 
     with pytest.raises(InjectedTimeout):
         await _score(adapter)
 
 
-async def test_build_model_adapter_fault_mode_sends_no_request_for_the_faulted_call(
-    settings, fake_foundry
+async def test_build_model_adapter_fault_mode_reaches_neither_primary_nor_fallback(
+    settings, fake_foundry, fake_openai
 ):
-    adapter = _faulted(settings, fake_foundry, "APP-002")
+    adapter = _faulted(settings, fake_foundry, fake_openai, "APP-002")
 
     await error_from(_score(adapter))
 
-    assert fake_foundry.requests == []
+    assert [*fake_foundry.requests, *fake_openai.requests] == []
 
 
-async def test_build_model_adapter_fault_mode_leaves_other_cases_alone(settings, fake_foundry):
-    adapter = _faulted(settings, fake_foundry, "APP-001")
+async def test_build_model_adapter_fault_mode_leaves_other_cases_alone(
+    settings, fake_foundry, fake_openai
+):
+    adapter = _faulted(settings, fake_foundry, fake_openai, "APP-001")
 
     await error_from(_score(adapter))
 
     assert len(fake_foundry.requests) == 1
 
 
-async def test_build_model_adapter_without_fault_mode_leaves_app_002_alone(settings, fake_foundry):
-    adapter = build_model_adapter(settings, case_id="APP-002", http_client=fake_foundry.client())
+async def test_build_model_adapter_without_fault_mode_leaves_app_002_alone(
+    settings, fake_foundry, fake_openai
+):
+    adapter = _model(settings, fake_foundry, fake_openai, case_id="APP-002")
 
     await error_from(_score(adapter))
 
@@ -478,11 +485,11 @@ async def test_build_model_adapter_without_fault_mode_leaves_app_002_alone(setti
 
 
 async def test_build_model_adapter_called_inside_a_runnable_reaches_caller_callbacks(
-    settings, fake_foundry
+    settings, fake_foundry, fake_openai
 ):
     # The adapter passes no config, so callbacks in the caller's run config (for example
     # one given to graph.ainvoke) still see the call.
-    node = _as_node(build_model_adapter(settings, http_client=fake_foundry.client()))
+    node = _as_node(_model(settings, fake_foundry, fake_openai))
     handler = _RecordModelStarts()
 
     await node.ainvoke(None, config={"callbacks": [handler]})
@@ -490,22 +497,25 @@ async def test_build_model_adapter_called_inside_a_runnable_reaches_caller_callb
     assert handler.started == 1
 
 
-async def test_build_model_adapter_callbacks_see_the_model_call(settings, fake_foundry):
+async def test_build_model_adapter_callbacks_see_the_model_call(
+    settings, fake_foundry, fake_openai
+):
     # Langfuse's handler is attached here, so only the model call is traced: it nests
     # under the agent's observation instead of under every LangChain step around it.
     handler = _RecordModelStarts()
-    adapter = build_model_adapter(settings, http_client=fake_foundry.client(), callbacks=[handler])
+    adapter = _model(settings, fake_foundry, fake_openai, callbacks=[handler])
 
     await _generate(adapter)
 
     assert handler.started == 1
 
 
-async def test_build_model_adapter_callbacks_see_the_fallback_call(settings, fake_foundry):
-    settings = settings.model_copy(update={"fallback_model": "claude-sonnet-5"})
+async def test_build_model_adapter_callbacks_see_the_fallback_call(
+    settings, fake_foundry, fake_openai
+):
     fake_foundry.failing = {"claude-opus-5": 529}
     handler = _RecordModelStarts()
-    adapter = build_model_adapter(settings, http_client=fake_foundry.client(), callbacks=[handler])
+    adapter = _model(settings, fake_foundry, fake_openai, callbacks=[handler])
 
     await _generate(adapter)
 

@@ -1,6 +1,6 @@
 import pytest
 
-from tests.fakes import FakeFoundry
+from tests.fakes import FakeFoundry, FakeOpenAI
 from underwriting.config import Settings
 
 
@@ -10,8 +10,13 @@ def fake_foundry() -> FakeFoundry:
 
 
 @pytest.fixture
+def fake_openai() -> FakeOpenAI:
+    return FakeOpenAI()
+
+
+@pytest.fixture
 def settings() -> Settings:
-    """Settings for one deployment; fallback tests set `fallback_model` themselves."""
+    """Settings for the Foundry primary and the OpenAI fallback, with test keys."""
     return Settings(
-        foundry_api_key="test-key", foundry_resource="test-resource", fallback_model=None
+        foundry_api_key="test-key", foundry_resource="test-resource", openai_api_key="test-openai"
     )

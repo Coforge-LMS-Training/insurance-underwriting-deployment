@@ -2,7 +2,7 @@
 
 Offline checks build tiny throwaway graphs and a fake Foundry endpoint; they need no
 credentials. `--live` adds one small structured call through the model adapter (sending its
-trace to Langfuse when keys are set) and one direct call to the fallback deployment.
+trace to Langfuse when keys are set) and one direct call to the OpenAI fallback model.
 
     uv run python scripts/smoke_langgraph.py           # offline checks
     uv run python scripts/smoke_langgraph.py --live    # plus the live call
@@ -46,11 +46,13 @@ from underwriting.errors import (
 )
 from underwriting.models import ModelUsage, Prompt, build_model_adapter
 from underwriting.models.foundry import build_foundry_adapter
+from underwriting.models.openai import build_openai_adapter
 
 FAST_RETRY = build_retry_policy(initial_interval=0.01)
-# USD per million tokens (input, output); platform.claude.com pricing, checked 2026-12-02.
-# Keyed by model ID: this assumes each deployment is named after its model, the Foundry default.
-PRICE_PER_MTOK = {"claude-opus-5": (5.00, 25.00), "claude-sonnet-5": (2.00, 10.00)}
+# USD per million tokens (input, output); platform.claude.com pricing, checked 2026-12-02, and
+# openai.com API pricing, checked 2026-12-04. Keyed by model ID: this assumes the Foundry
+# deployment is named after its model, the Foundry default.
+PRICE_PER_MTOK = {"claude-opus-5": (5.00, 25.00), "gpt-4o": (2.50, 10.00)}
 PROMPT = Prompt(system="Answer arithmetic questions.", user="What is 2 + 2?")
 
 
@@ -300,17 +302,17 @@ async def check_node_timeout() -> str:
     raise AssertionError("no NodeTimeoutError raised")
 
 
-def fake_foundry_settings(fallback_model: str | None = None) -> Settings:
+def fake_settings() -> Settings:
     return Settings(
         foundry_api_key="smoke-test-key",
         foundry_resource="smoke-test",
-        fallback_model=fallback_model,
+        openai_api_key="smoke-test-openai-key",
     )
 
 
 def fake_adapter(handler: Callable[[httpx2.Request], httpx2.Response]):
     client = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
-    return build_foundry_adapter(fake_foundry_settings(), "claude-opus-5", http_client=client)
+    return build_foundry_adapter(fake_settings(), http_client=client)
 
 
 def fake_messages_response(text: str) -> dict:
@@ -389,24 +391,61 @@ async def check_provider_errors() -> str:
     return "; ".join(lines)
 
 
+def fake_openai_response(text: str) -> dict:
+    return {
+        "id": "resp_smoke",
+        "object": "response",
+        "created_at": 0,
+        "status": "completed",
+        "incomplete_details": None,
+        "model": "gpt-4o",
+        "output": [
+            {
+                "type": "message",
+                "id": "msg_smoke",
+                "status": "completed",
+                "role": "assistant",
+                "content": [{"type": "output_text", "text": text, "annotations": []}],
+            }
+        ],
+        "usage": {
+            "input_tokens": 21,
+            "input_tokens_details": {"cached_tokens": 0},
+            "output_tokens": 9,
+            "output_tokens_details": {"reasoning_tokens": 0},
+            "total_tokens": 30,
+        },
+        "parallel_tool_calls": True,
+        "tool_choice": "auto",
+        "tools": [],
+    }
+
+
 async def check_fallback() -> str:
-    deployments: list[str] = []
+    models: list[str] = []
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
-        deployment = json.loads(request.content)["model"]
-        deployments.append(deployment)
-        if deployment == "claude-opus-5":
-            return httpx2.Response(529, json={"type": "error", "error": {"type": "overloaded"}})
-        return httpx2.Response(200, json=fake_messages_response('{"answer": 4}'))
+    def foundry(request: httpx2.Request) -> httpx2.Response:
+        models.append(json.loads(request.content)["model"])
+        return httpx2.Response(529, json={"type": "error", "error": {"type": "overloaded"}})
 
-    client = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
-    adapter = build_model_adapter(fake_foundry_settings("claude-sonnet-5"), http_client=client)
+    def openai(request: httpx2.Request) -> httpx2.Response:
+        models.append(json.loads(request.content)["model"])
+        return httpx2.Response(200, json=fake_openai_response('{"answer": 4}'))
+
+    adapter = build_model_adapter(
+        fake_settings(),
+        http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(foundry)),
+        openai_http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(openai)),
+    )
     usage: list[ModelUsage] = []
     answer = await adapter.generate(Answer, PROMPT, record_usage=usage.append)
     assert answer.answer == 4
-    assert deployments == ["claude-opus-5", "claude-sonnet-5"], f"calls {deployments}"
-    assert [u.model for u in usage] == ["claude-sonnet-5"]
-    return "primary 529 → fallback claude-sonnet-5 answered; usage priced as the fallback"
+    assert models == ["claude-opus-5", "gpt-4o"], f"calls {models}"
+    assert [(u.model, u.outcome) for u in usage] == [
+        ("claude-opus-5", "error_response"),
+        ("gpt-4o", "response"),
+    ], f"usage {usage}"
+    return "Foundry 529 → OpenAI gpt-4o answered; both calls recorded under their own model"
 
 
 # --- live checks ------------------------------------------------------------------------
@@ -471,16 +510,14 @@ async def check_live_call() -> list[Result]:
 
 
 async def check_live_fallback() -> Result:
-    """Call the fallback deployment directly, so a wrong name shows up now, not in an outage."""
+    """Call the fallback model directly, so a wrong key or name shows up now, not in an outage."""
     settings = Settings.from_env()
-    if settings.fallback_model is None:
-        return Result("live_fallback_deployment", "SKIP", "no fallback model configured")
-    adapter = build_foundry_adapter(settings, settings.fallback_model)
+    adapter = build_openai_adapter(settings)
     usage: list[ModelUsage] = []
     answer = await adapter.generate(Answer, PROMPT, record_usage=usage.append)
     assert answer.answer == 4, f"answer {answer}"
     return Result(
-        "live_fallback_deployment",
+        "live_fallback_model",
         "PASS",
         f"{settings.fallback_model} answered {answer.answer}, "
         f"{usage[0].input_tokens} in / {usage[0].output_tokens} out, {cost_text(usage[0])}",
@@ -518,7 +555,7 @@ async def run(live: bool) -> list[Result]:
         "live_structured_call",
         "cache_tokens_zero",
         "langfuse_callback",
-        "live_fallback_deployment",
+        "live_fallback_model",
     )
     if not live:
         results.extend(Result(name, "SKIP", "run with --live") for name in live_names)
@@ -530,9 +567,7 @@ async def run(live: bool) -> list[Result]:
     try:
         results.append(await check_live_fallback())
     except Exception as error:  # noqa: BLE001
-        results.append(
-            Result("live_fallback_deployment", "FAIL", f"{type(error).__name__}: {error}")
-        )
+        results.append(Result("live_fallback_model", "FAIL", f"{type(error).__name__}: {error}"))
     return results
 
 
