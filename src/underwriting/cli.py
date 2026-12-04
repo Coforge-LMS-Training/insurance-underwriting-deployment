@@ -88,7 +88,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     langfuse = langfuse_from_env(os.environ)
     # The handler on the model, not the graph, adds each model call under its agent; the
     # public key ties it to the client above.
-    callbacks = (
+    callbacks: list[BaseCallbackHandler] | None = (
         [CallbackHandler(public_key=os.environ["LANGFUSE_PUBLIC_KEY"])] if langfuse else None
     )
     try:

@@ -15,6 +15,7 @@ from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.errors import NodeError
 from langgraph.graph import END, START, StateGraph
+from langgraph.graph.state import CompiledStateGraph
 from langgraph.runtime import Runtime
 from langgraph.types import Command, RetryPolicy
 from pydantic import BaseModel
@@ -245,12 +246,16 @@ def _after_enrichment(state: CaseState) -> Literal["risk_scoring", "escalate"]:
     return "escalate" if enrichment is None or enrichment.missing_sources else "risk_scoring"
 
 
+# The compiled graph: CaseState in and out, Dependencies as its runtime context.
+type UnderwritingGraph = CompiledStateGraph[CaseState, Dependencies, CaseState, CaseState]
+
+
 def build_graph(
     *,
     node_timeout_s: float,
     retry_policy: RetryPolicy = DEFAULT_RETRY_POLICY,
     checkpointer: AsyncSqliteSaver | None = None,
-):
+) -> UnderwritingGraph:
     graph = StateGraph(CaseState, context_schema=Dependencies)
     llm_stage = {
         "retry_policy": retry_policy,
