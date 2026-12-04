@@ -1,7 +1,7 @@
 import pytest
 
-from underwriting.providers import ExternalRecords, load_records
-from underwriting.resilience import ConfigurationError
+from underwriting.errors import ConfigurationError
+from underwriting.records import ExternalRecords, load_records
 from underwriting.schemas import PropertyRecord
 
 RECORDS = ExternalRecords(

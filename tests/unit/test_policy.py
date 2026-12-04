@@ -3,8 +3,8 @@ from pathlib import Path
 
 import pytest
 
+from underwriting.errors import ConfigurationError
 from underwriting.policy import DEFAULT_POLICY_PATH, load_policy
-from underwriting.resilience import ConfigurationError
 
 RAW_POLICY = json.loads(DEFAULT_POLICY_PATH.read_text())
 REQUIRED_FIELDS = RAW_POLICY["required_inputs"]["application_required_fields"]

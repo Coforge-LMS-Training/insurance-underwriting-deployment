@@ -4,9 +4,9 @@ import pytest
 from pydantic import BaseModel
 
 from tests.fakes import ScriptedAdapter, error_from
+from underwriting.errors import ModelRequestError, ModelUnavailableError, StructuredOutputError
 from underwriting.models import ModelUsage, Prompt
 from underwriting.models.fallback import FallbackAdapter
-from underwriting.resilience import ModelRequestError, ModelUnavailableError, StructuredOutputError
 
 
 class Answer(BaseModel):

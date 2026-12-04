@@ -10,14 +10,14 @@ from pydantic import BaseModel
 
 from tests.fakes import ERROR_BODY, error_from, messages_response
 from underwriting.config import Settings
-from underwriting.models import ModelAdapter, ModelUsage, Prompt, build_model_adapter
-from underwriting.models.foundry import FoundryAdapter, build_foundry_adapter
-from underwriting.resilience import (
+from underwriting.errors import (
     ModelRequestError,
     ModelUnavailableError,
     StructuredOutputError,
     is_retryable,
 )
+from underwriting.models import ModelAdapter, ModelUsage, Prompt, build_model_adapter
+from underwriting.models.foundry import FoundryAdapter, build_foundry_adapter
 
 
 class Answer(BaseModel):

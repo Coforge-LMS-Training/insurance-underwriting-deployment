@@ -6,7 +6,7 @@ from datetime import date
 from underwriting.findings import system_prompt, verify_findings
 from underwriting.models import ModelAdapter, Prompt, UsageSink
 from underwriting.policy import Policy
-from underwriting.providers import RecordsProvider
+from underwriting.records import RecordsProvider
 from underwriting.schemas import Application, EnrichmentData, EnrichmentReasoning
 
 PROMPT_VERSION = "enrichment_v2"

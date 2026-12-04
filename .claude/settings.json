@@ -1,0 +1,29 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(./.env)",
+      "Read(./.env.local)",
+      "Bash(cat .env*)",
+      "Bash(head .env*)",
+      "Bash(tail .env*)",
+      "Bash(less .env*)",
+      "Bash(more .env*)",
+      "Bash(grep * .env*)",
+      "Bash(source .env*)"
+    ]
+  },
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cd \"$CLAUDE_PROJECT_DIR\" && if [ -n \"$(git status --porcelain -- '*.py' data pyproject.toml)\" ]; then out=$(uv run pytest -m 'not llm' -q 2>&1 | tail -1); jq -n --arg m \"Offline tests: $out\" '{systemMessage: $m}'; fi",
+            "timeout": 120,
+            "statusMessage": "Running offline tests"
+          }
+        ]
+      }
+    ]
+  }
+}

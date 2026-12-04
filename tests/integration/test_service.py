@@ -1,0 +1,221 @@
+"""The service: the one entry point that runs a case, saves its result and resumes a stopped run."""
+
+import pytest
+
+from tests.fakes import ScriptedAdapter
+from tests.integration.cases import (
+    BAD_OUTPUT,
+    ENRICHMENT_OK,
+    FAST_RETRY,
+    FULL_RUN,
+    INTAKE_OK,
+    MEMO_OK,
+    RAW_APPLICATION,
+    SCORING_OK,
+    dependencies,
+    model,
+    process,
+)
+from underwriting.errors import ModelRequestError
+from underwriting.graph import build_graph, open_checkpointer
+from underwriting.service import RunNotResumableError, RunResult, resume_run
+
+INCOMPLETE_APPLICATION = {**RAW_APPLICATION, "locations": None}
+# A bad key or deployment: a technical failure, re-raised by the pipeline and never retried.
+REJECTED = ModelRequestError("unknown deployment")
+
+
+async def _resume(tmp_path, scripted: ScriptedAdapter, run_id: str = "run-1") -> RunResult:
+    async with open_checkpointer(tmp_path / "checkpoints.sqlite") as checkpointer:
+        return await resume_run(
+            "APP-002",
+            run_id,
+            graph=build_graph(retry_policy=FAST_RETRY, node_timeout_s=5, checkpointer=checkpointer),
+            deps=dependencies(scripted),
+            results_dir=tmp_path / "results",
+        )
+
+
+async def _stop_at_risk_scoring(tmp_path) -> None:
+    """Run 'run-1' until risk scoring's request is rejected, which stops the run."""
+    with pytest.raises(ModelRequestError):
+        await process(tmp_path, model(INTAKE_OK, ENRICHMENT_OK, REJECTED))
+
+
+# A run
+
+
+async def test_service_run_returns_the_final_decision(tmp_path):
+    result = await process(tmp_path)
+
+    assert result.final_recommendation.decision == "refer"
+
+
+async def test_service_run_result_has_status_decided(tmp_path):
+    result = await process(tmp_path)
+
+    assert result.status == "decided"
+
+
+async def test_service_run_result_holds_the_score(tmp_path):
+    result = await process(tmp_path)
+
+    assert (result.risk_assessment.score_min, result.risk_assessment.score_max) == (55, 55)
+
+
+async def test_service_run_result_names_its_thread(tmp_path):
+    result = await process(tmp_path)
+
+    assert result.thread_id == "APP-002:run-1"
+
+
+async def test_service_each_run_gets_a_new_run_id(tmp_path):
+    first = await process(tmp_path, run_id=None)
+    second = await process(tmp_path, run_id=None)
+
+    assert first.run_id != second.run_id
+
+
+async def test_service_run_result_measures_the_case_duration(tmp_path):
+    # Four model calls of at least 50 ms each, measured once for the whole case.
+    result = await process(tmp_path, model(*FULL_RUN, delay_s=0.05))
+
+    assert result.duration_ms >= 200
+
+
+async def test_service_run_without_langfuse_has_no_trace_id(tmp_path):
+    result = await process(tmp_path)
+
+    assert result.trace_id is None
+
+
+async def test_service_escalated_run_result_names_the_reason(tmp_path):
+    result = await process(tmp_path, model(), raw_application=INCOMPLETE_APPLICATION)
+
+    assert (result.status, result.escalation_reason) == ("escalated", "ESC_INCOMPLETE_APPLICATION")
+
+
+async def test_service_escalated_run_result_has_no_final_recommendation(tmp_path):
+    result = await process(tmp_path, model(), raw_application=INCOMPLETE_APPLICATION)
+
+    assert result.final_recommendation is None
+
+
+async def test_service_stage_failure_result_names_the_failed_stage(tmp_path):
+    result = await process(tmp_path, model(BAD_OUTPUT, BAD_OUTPUT, BAD_OUTPUT))
+
+    assert result.failure.stage == "intake"
+
+
+# The result file (PLAN.md Section 8: written atomically; a failed write fails the run)
+
+
+async def test_service_run_writes_its_result_file(tmp_path):
+    result = await process(tmp_path)
+
+    saved = (tmp_path / "results" / "APP-002" / "run-1.json").read_text()
+
+    assert RunResult.model_validate_json(saved) == result
+
+
+async def test_service_run_leaves_only_its_result_file(tmp_path):
+    # Written to a temporary file, then renamed: no partial or temporary file remains.
+    await process(tmp_path)
+
+    assert [p.name for p in (tmp_path / "results" / "APP-002").iterdir()] == ["run-1.json"]
+
+
+async def test_service_unwritable_results_dir_fails_the_run(tmp_path):
+    (tmp_path / "results").write_text("a file where the results directory should be")
+
+    with pytest.raises(OSError):
+        await process(tmp_path)
+
+
+async def test_service_technical_failure_writes_no_result(tmp_path):
+    await _stop_at_risk_scoring(tmp_path)
+
+    assert not (tmp_path / "results" / "APP-002" / "run-1.json").exists()
+
+
+# Case isolation: two runs of one case share nothing
+
+
+async def test_service_two_runs_of_one_case_use_separate_threads(tmp_path):
+    first = await process(tmp_path, run_id="run-1")
+    second = await process(tmp_path, run_id="run-2")
+
+    assert first.thread_id != second.thread_id
+
+
+async def test_service_two_runs_of_one_case_keep_separate_result_files(tmp_path):
+    await process(tmp_path, run_id="run-1")
+    await process(tmp_path, run_id="run-2")
+
+    assert sorted(p.name for p in (tmp_path / "results" / "APP-002").iterdir()) == [
+        "run-1.json",
+        "run-2.json",
+    ]
+
+
+async def test_service_second_run_inherits_nothing_from_an_escalated_first(tmp_path):
+    await process(tmp_path, model(BAD_OUTPUT, BAD_OUTPUT, BAD_OUTPUT), run_id="run-1")
+
+    second = await process(tmp_path, run_id="run-2")
+
+    assert (second.status, second.failure) == ("decided", None)
+
+
+# Checkpoint recovery (PLAN.md Section 3): resume a stopped run on its own thread
+
+
+async def test_service_stopped_run_resumes_to_a_final_decision(tmp_path):
+    await _stop_at_risk_scoring(tmp_path)
+
+    result = await _resume(tmp_path, model(SCORING_OK, MEMO_OK))
+
+    assert result.final_recommendation.decision == "refer"
+
+
+async def test_service_resumed_run_does_not_rerun_finished_stages(tmp_path):
+    # Intake and enrichment finished before the stop; only risk scoring and recommendation run.
+    await _stop_at_risk_scoring(tmp_path)
+    scripted = model(SCORING_OK, MEMO_OK)
+
+    await _resume(tmp_path, scripted)
+
+    assert len(scripted.prompts) == 2
+
+
+async def test_service_resumed_run_keeps_its_run_id(tmp_path):
+    await _stop_at_risk_scoring(tmp_path)
+
+    result = await _resume(tmp_path, model(SCORING_OK, MEMO_OK))
+
+    assert result.thread_id == "APP-002:run-1"
+
+
+async def test_service_resumed_run_writes_its_result_file(tmp_path):
+    await _stop_at_risk_scoring(tmp_path)
+
+    await _resume(tmp_path, model(SCORING_OK, MEMO_OK))
+
+    assert (tmp_path / "results" / "APP-002" / "run-1.json").exists()
+
+
+@pytest.mark.parametrize(
+    "scripted, raw_application",
+    [(None, RAW_APPLICATION), (model(), INCOMPLETE_APPLICATION)],
+    ids=["decided", "escalated"],
+)
+async def test_service_finished_run_cannot_be_resumed(tmp_path, scripted, raw_application):
+    # Resuming would run its last stages again and could overwrite a saved decision.
+    await process(tmp_path, scripted, raw_application=raw_application)
+
+    with pytest.raises(RunNotResumableError):
+        await _resume(tmp_path, model(*FULL_RUN))
+
+
+async def test_service_unknown_run_cannot_be_resumed(tmp_path):
+    with pytest.raises(RunNotResumableError):
+        await _resume(tmp_path, model(*FULL_RUN), run_id="never-ran")

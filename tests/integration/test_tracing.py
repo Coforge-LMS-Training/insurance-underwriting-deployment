@@ -22,14 +22,16 @@ from tests.integration.cases import (
     config,
     dependencies,
     model,
+    process,
     run,
     state,
 )
+from underwriting.errors import ModelRequestError
 from underwriting.graph import build_graph
 from underwriting.models import ModelUsage
 from underwriting.observability import AttemptRecord, Tracer
-from underwriting.resilience import ModelRequestError
 from underwriting.schemas import Application
+from underwriting.service import RunResult
 
 USAGE = ModelUsage(model="opus", input_tokens=10, output_tokens=2)
 
@@ -438,3 +440,25 @@ def test_trace_run_without_langfuse_keeps_the_run_output():
         traced_run.output = {"score_min": 55}
 
     assert traced_run.output == {"score_min": 55}
+
+
+# The service: one trace per run, ending with the saved result
+
+
+async def _served(langfuse, tmp_path) -> tuple[RunResult, list[ReadableSpan]]:
+    client, exporter = langfuse
+    result = await process(tmp_path, tracer=Tracer(write=lambda _: None, langfuse=client))
+    client.flush()
+    return result, list(exporter.get_finished_spans())
+
+
+async def test_langfuse_service_run_observation_output_is_the_result(langfuse, tmp_path):
+    _, spans = await _served(langfuse, tmp_path)
+
+    assert _attribute(_root(spans), "output")["final_recommendation"]["decision"] == "refer"
+
+
+async def test_langfuse_service_result_carries_the_run_trace_id(langfuse, tmp_path):
+    result, spans = await _served(langfuse, tmp_path)
+
+    assert result.trace_id == _trace_id(_root(spans))

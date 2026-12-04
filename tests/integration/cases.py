@@ -1,14 +1,16 @@
-"""APP-002 inputs and a graph runner shared by the integration tests."""
+"""APP-002 inputs, a graph runner and a service runner shared by the integration tests."""
+
+from pathlib import Path
 
 from langchain_core.runnables import RunnableConfig
 from pydantic import BaseModel
 
 from tests.fakes import BilledFailure, ScriptedAdapter
-from underwriting.graph import CaseState, Dependencies, build_graph
+from underwriting.errors import StructuredOutputError, build_retry_policy
+from underwriting.graph import CaseState, Dependencies, build_graph, open_checkpointer
 from underwriting.observability import AttemptRecord, Tracer
 from underwriting.policy import load_policy
-from underwriting.providers import ExternalRecords
-from underwriting.resilience import StructuredOutputError, build_retry_policy
+from underwriting.records import ExternalRecords
 from underwriting.schemas import (
     Claim,
     ClaimClassification,
@@ -20,6 +22,7 @@ from underwriting.schemas import (
     PropertyRecord,
     ScoringReasoning,
 )
+from underwriting.service import RunResult, process_application
 
 POLICY = load_policy()
 # The real predicate and attempt limit, without the backoff waits.
@@ -134,3 +137,24 @@ async def run(
         config(),
         context=dependencies(scripted, records=records, attempts=attempts),
     )
+
+
+async def process(
+    tmp_path: Path,
+    scripted: ScriptedAdapter | None = None,
+    *,
+    raw_application: dict = RAW_APPLICATION,
+    run_id: str | None = "run-1",
+    attempts: list[AttemptRecord] | None = None,
+    tracer: Tracer | None = None,
+) -> RunResult:
+    """One run of APP-002 through the service, with checkpoints and results under tmp_path."""
+    async with open_checkpointer(tmp_path / "checkpoints.sqlite") as checkpointer:
+        return await process_application(
+            "APP-002",
+            raw_application,
+            graph=build_graph(retry_policy=FAST_RETRY, node_timeout_s=5, checkpointer=checkpointer),
+            deps=dependencies(scripted, attempts=attempts, tracer=tracer),
+            results_dir=tmp_path / "results",
+            run_id=run_id,
+        )

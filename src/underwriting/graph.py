@@ -21,11 +21,11 @@ from pydantic import BaseModel
 
 from underwriting import guardrail, schemas
 from underwriting.agents import enrichment, intake, recommendation, risk_scoring
+from underwriting.errors import build_retry_policy, is_retryable
 from underwriting.models import ModelAdapter
 from underwriting.observability import Tracer
 from underwriting.policy import Policy
-from underwriting.providers import RecordsProvider
-from underwriting.resilience import build_retry_policy, is_retryable
+from underwriting.records import RecordsProvider
 from underwriting.schemas import (
     EnrichmentData,
     FinalRecommendation,

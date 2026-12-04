@@ -11,12 +11,12 @@ from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from underwriting.resilience import ConfigurationError
+from underwriting.errors import ConfigurationError
 from underwriting.schemas import Application, Finding, RiskAssessment
 
 DEFAULT_POLICY_PATH = Path(__file__).resolve().parents[2] / "data" / "policy_v1.json"
 
-# The record sources the code looks up (providers.RecordsProvider). Both are required:
+# The record sources the code looks up (records.RecordsProvider). Both are required:
 # risk scoring needs the property record and the claims history.
 SUPPORTED_SOURCES = ("property_records", "claims_history")
 FIELD_COMPARISON = "application[field] != implied_value"

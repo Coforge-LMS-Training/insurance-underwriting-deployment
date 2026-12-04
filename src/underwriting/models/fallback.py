@@ -4,8 +4,8 @@ from dataclasses import dataclass
 
 from pydantic import BaseModel
 
+from underwriting.errors import ModelUnavailableError
 from underwriting.models.base import ModelAdapter, Prompt, UsageSink
-from underwriting.resilience import ModelUnavailableError
 
 
 @dataclass(frozen=True)

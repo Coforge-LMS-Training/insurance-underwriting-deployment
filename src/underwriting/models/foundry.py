@@ -18,13 +18,13 @@ from langchain_core.messages.ai import UsageMetadata
 from pydantic import BaseModel, ValidationError
 
 from underwriting.config import Settings
-from underwriting.models.base import ModelAdapter, ModelUsage, Prompt, UsageSink
-from underwriting.models.fallback import FallbackAdapter
-from underwriting.resilience import (
+from underwriting.errors import (
     ModelRequestError,
     ModelUnavailableError,
     StructuredOutputError,
 )
+from underwriting.models.base import ModelAdapter, ModelUsage, Prompt, UsageSink
+from underwriting.models.fallback import FallbackAdapter
 
 
 @dataclass(frozen=True)
