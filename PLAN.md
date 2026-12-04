@@ -364,7 +364,7 @@ Follow the lab's order: connect two agents, add tracing, confirm a clear trace, 
 ### Phase 6 — Part 6: CI pipeline and submission
 
 - [ ] CI runs `uv sync --locked`, `ruff check`, `ruff format --check`, `pytest -m "not llm"` over all agent code, tests and tracing. Fakes and temporary SQLite only; the Langfuse callback is not attached when keys are absent.
-- [ ] README: setup, configuration, CLI usage, architecture summary, fault modes, limitations, production path.
+- [x] README: setup, configuration, CLI usage, architecture summary, fault modes, limitations, production path.
 - [ ] Push the final commit and confirm CI is green on it.
 - [ ] Verify every report section against the submitted commit: for each item, `git diff <recorded sha>..HEAD -- <item files>`; recapture any item whose files changed.
 - [ ] Final read of `report/report.pdf`: items in the required order, every screenshot legible, no placeholders, no secrets.
