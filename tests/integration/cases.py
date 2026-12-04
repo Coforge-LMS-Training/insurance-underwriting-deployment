@@ -100,6 +100,7 @@ def state(raw_application: dict = RAW_APPLICATION) -> CaseState:
         "case_id": "APP-002",
         "run_id": "run-1",
         "policy_version": POLICY.policy_version,
+        "policy_hash": POLICY.content_hash,
         "raw_application": raw_application,
     }
 

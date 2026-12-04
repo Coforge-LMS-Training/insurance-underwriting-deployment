@@ -6,6 +6,8 @@ has checkpoints is rejected.
 """
 
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -29,6 +31,10 @@ class RunAlreadyExistsError(RunRejectedError):
 
 class CaseIdMismatchError(RunRejectedError):
     """The application names a different case from the one the service was asked to run."""
+
+
+class RunInProgressError(RunRejectedError):
+    """Another call in this process is already running this thread."""
 
 
 class RunNotResumableError(RunRejectedError):
@@ -81,16 +87,18 @@ async def process_application(
     run_id = run_id or str(uuid4())
     _check_case_id(case_id, raw_application)
     config = _config(case_id, run_id)
-    # LangGraph would merge the new input into the old thread's state, carrying its decision.
-    if (await graph.aget_state(config)).values:
-        raise RunAlreadyExistsError(f"{case_id} run {run_id} already exists; start a new run_id")
-    start: CaseState = {
-        "case_id": case_id,
-        "run_id": run_id,
-        "policy_version": deps.policy.policy_version,
-        "raw_application": raw_application,
-    }
-    return await _run(graph, start, config, raw_application, deps, results_dir)
+    with _claim(config):
+        # LangGraph would merge the new input into the old thread's state, carrying its decision.
+        if (await graph.aget_state(config)).values:
+            raise RunAlreadyExistsError(f"{case_id} run {run_id} already exists; use a new run_id")
+        start: CaseState = {
+            "case_id": case_id,
+            "run_id": run_id,
+            "policy_version": deps.policy.policy_version,
+            "policy_hash": deps.policy.content_hash,
+            "raw_application": raw_application,
+        }
+        return await _run(graph, start, config, raw_application, deps, results_dir)
 
 
 async def resume_run(
@@ -109,27 +117,30 @@ async def resume_run(
     finished but failed to save its result gets the result from its last checkpoint instead.
     """
     config = _config(case_id, run_id)
-    latest = await graph.aget_state(config)
-    if not latest.values:
-        raise RunNotResumableError(f"{case_id} run {run_id} never ran")
-    if latest.values.get("status"):
-        if result_path(results_dir, case_id, run_id).exists():
-            raise RunNotResumableError(f"{case_id} run {run_id} has already finished")
-        return await _recover_result(graph, config, results_dir)
-    if latest.values["policy_version"] != deps.policy.policy_version:
-        raise PolicyMismatchError(
-            f"{case_id} run {run_id} started under policy {latest.values['policy_version']}, "
-            f"not the loaded {deps.policy.policy_version}"
-        )
-    pending = None
-    async for snapshot in graph.aget_state_history(config):
-        if snapshot.next:
-            pending = snapshot
-            break
-    if pending is None:
-        raise RunNotResumableError(f"{case_id} run {run_id} has no checkpoint with work left")
-    application = latest.values["raw_application"]
-    return await _run(graph, None, pending.config, application, deps, results_dir)
+    with _claim(config):
+        latest = await graph.aget_state(config)
+        if not latest.values:
+            raise RunNotResumableError(f"{case_id} run {run_id} never ran")
+        if latest.values.get("status"):
+            if result_path(results_dir, case_id, run_id).exists():
+                raise RunNotResumableError(f"{case_id} run {run_id} has already finished")
+            return await _recover_result(graph, config, results_dir)
+        # The hash catches a policy edited without a new version number.
+        started_under = (latest.values["policy_version"], latest.values.get("policy_hash"))
+        if started_under != (deps.policy.policy_version, deps.policy.content_hash):
+            raise PolicyMismatchError(
+                f"{case_id} run {run_id} started under policy {started_under[0]}; the loaded "
+                f"policy {deps.policy.policy_version} differs in version or contents"
+            )
+        pending = None
+        async for snapshot in graph.aget_state_history(config):
+            if snapshot.next:
+                pending = snapshot
+                break
+        if pending is None:
+            raise RunNotResumableError(f"{case_id} run {run_id} has no checkpoint with work left")
+        application = latest.values["raw_application"]
+        return await _run(graph, None, pending.config, application, deps, results_dir)
 
 
 async def _run(
@@ -201,6 +212,26 @@ def _check_case_id(case_id: str, raw_application: dict[str, Any]) -> None:
     # A missing or invalid ID is intake's to report, as an incomplete application.
     if isinstance(named, str) and named.strip() and named != case_id:
         raise CaseIdMismatchError(f"Asked to run {case_id}, but the application is {named}")
+
+
+# Threads being started or resumed in this process. Checking for checkpoints and then writing
+# them isn't atomic, so concurrent calls on one thread would both pass the check. This guards
+# one process, which is how the CLI runs; processes sharing a database would need an atomic
+# reservation in the database itself.
+_RUNNING: set[str] = set()
+
+
+@contextmanager
+def _claim(config: RunnableConfig) -> Iterator[None]:
+    """Hold the thread for one call; a concurrent start or resume of it is rejected."""
+    thread_id = config["configurable"]["thread_id"]
+    if thread_id in _RUNNING:
+        raise RunInProgressError(f"{thread_id} is already being run")
+    _RUNNING.add(thread_id)
+    try:
+        yield
+    finally:
+        _RUNNING.discard(thread_id)
 
 
 def _config(case_id: str, run_id: str) -> RunnableConfig:

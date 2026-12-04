@@ -1,5 +1,6 @@
 """The service: the one entry point that runs a case, saves its result and resumes a stopped run."""
 
+import asyncio
 from datetime import UTC, datetime
 
 import pytest
@@ -26,6 +27,7 @@ from underwriting.service import (
     CaseIdMismatchError,
     PolicyMismatchError,
     RunAlreadyExistsError,
+    RunInProgressError,
     RunNotResumableError,
     RunResult,
     resume_run,
@@ -35,6 +37,11 @@ INCOMPLETE_APPLICATION = {**RAW_APPLICATION, "locations": None}
 # The application names a different case from the one the service was asked to run.
 MISMATCHED_APPLICATION = {**RAW_APPLICATION, "case_id": "APP-OTHER"}
 NEXT_POLICY = POLICY.model_copy(update={"policy_version": "v2"})
+# The same version number with different contents: an edit made without a new version.
+EDITED_POLICY = POLICY.model_copy(update={"score_cap": 90})
+OTHER_POLICIES = pytest.mark.parametrize(
+    "policy", [NEXT_POLICY, EDITED_POLICY], ids=["new_version", "same_version_edited"]
+)
 # A bad key or deployment: a technical failure, re-raised by the pipeline and never retried.
 REJECTED = ModelRequestError("unknown deployment")
 
@@ -190,6 +197,20 @@ async def test_service_reused_run_id_keeps_the_first_result(tmp_path):
     assert RunResult.model_validate_json(saved) == first
 
 
+async def test_service_concurrent_starts_of_one_run_id_run_it_once(tmp_path):
+    # Both pass the checkpoint check before either writes one, unless the thread is claimed.
+    outcomes = await asyncio.gather(
+        process(tmp_path, model(*FULL_RUN, delay_s=0.05)),
+        process(tmp_path, model(*FULL_RUN, delay_s=0.05)),
+        return_exceptions=True,
+    )
+
+    assert sorted(type(outcome).__name__ for outcome in outcomes) == [
+        RunInProgressError.__name__,
+        RunResult.__name__,
+    ]
+
+
 async def test_service_application_for_another_case_is_rejected(tmp_path):
     with pytest.raises(CaseIdMismatchError):
         await process(tmp_path, raw_application=MISMATCHED_APPLICATION)
@@ -291,20 +312,37 @@ async def test_service_resumed_run_writes_its_result_file(tmp_path):
     assert (tmp_path / "results" / "APP-002" / "run-1.json").exists()
 
 
-async def test_service_resume_under_another_policy_version_is_rejected(tmp_path):
+@OTHER_POLICIES
+async def test_service_resume_under_another_policy_is_rejected(tmp_path, policy):
     await _stop_at_risk_scoring(tmp_path)
 
     with pytest.raises(PolicyMismatchError):
-        await _resume(tmp_path, model(SCORING_OK, MEMO_OK), policy=NEXT_POLICY)
+        await _resume(tmp_path, model(SCORING_OK, MEMO_OK), policy=policy)
 
 
-async def test_service_resume_under_another_policy_version_runs_no_agent(tmp_path):
+@OTHER_POLICIES
+async def test_service_resume_under_another_policy_runs_no_agent(tmp_path, policy):
     await _stop_at_risk_scoring(tmp_path)
     scripted = model(SCORING_OK, MEMO_OK)
 
-    await error_from(_resume(tmp_path, scripted, policy=NEXT_POLICY))
+    await error_from(_resume(tmp_path, scripted, policy=policy))
 
     assert scripted.prompts == []
+
+
+async def test_service_concurrent_resumes_of_one_run_finish_it_once(tmp_path):
+    await _stop_at_risk_scoring(tmp_path)
+
+    outcomes = await asyncio.gather(
+        _resume(tmp_path, model(SCORING_OK, MEMO_OK, delay_s=0.05)),
+        _resume(tmp_path, model(SCORING_OK, MEMO_OK, delay_s=0.05)),
+        return_exceptions=True,
+    )
+
+    assert sorted(type(outcome).__name__ for outcome in outcomes) == [
+        RunInProgressError.__name__,
+        RunResult.__name__,
+    ]
 
 
 # Result recovery: a run that decided but couldn't save its result

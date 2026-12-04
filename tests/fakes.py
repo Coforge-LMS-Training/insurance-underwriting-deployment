@@ -101,7 +101,11 @@ class ScriptedAdapter:
         if isinstance(outcome, Exception):
             raise outcome
         if isinstance(outcome, NoResponse):
-            record_usage(ModelUsage(model=self.model, input_tokens=None, output_tokens=None))
+            record_usage(
+                ModelUsage(
+                    model=self.model, outcome="no_response", input_tokens=None, output_tokens=None
+                )
+            )
             raise ModelUnavailableError("simulated timeout")
         record_usage(ModelUsage(model=self.model, input_tokens=10, output_tokens=2))
         if isinstance(outcome, BilledFailure):

@@ -14,8 +14,8 @@ class FallbackAdapter:
 
     Invalid output and rejected requests are not rescued: invalid output is retried on the
     primary by LangGraph, and a bad key or deployment must surface rather than be hidden.
-    Each call reports its own usage, named by its model, so a primary call that timed out
-    stays in the cost (as unknown) and the fallback's is priced at the fallback's rate.
+    Each call reports its own usage, named by its model, so a failed primary call stays in
+    the cost (as unknown) and the fallback's is priced at the fallback's rate.
     """
 
     primary: ModelAdapter

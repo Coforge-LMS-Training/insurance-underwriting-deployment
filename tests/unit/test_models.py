@@ -300,22 +300,38 @@ async def test_foundry_adapter_transport_failure_records_its_usage_as_unreported
 
     await error_from(adapter.generate(Answer, PROMPT, record_usage=usage.append))
 
-    assert usage == [ModelUsage(model="claude-opus-5", input_tokens=None, output_tokens=None)]
+    assert usage == [
+        ModelUsage(
+            model="claude-opus-5", outcome="no_response", input_tokens=None, output_tokens=None
+        )
+    ]
 
 
-async def test_foundry_adapter_error_response_records_no_usage(settings):
-    # An error response is not billed, so it adds no call to the cost.
+@pytest.mark.parametrize("status", [429, 529, 401, 404])
+async def test_foundry_adapter_error_response_records_the_call_with_unreported_usage(
+    settings, status
+):
+    # An error response carries no usage; whether it was billed isn't assumed.
     usage = []
-    adapter = _opus(settings, _status(529, []))
+    adapter = _opus(settings, _status(status, []))
 
     await error_from(adapter.generate(Answer, PROMPT, record_usage=usage.append))
 
-    assert usage == []
+    assert [(u.model, u.outcome, u.input_tokens) for u in usage] == [
+        ("claude-opus-5", "error_response", None)
+    ]
 
 
 def test_model_usage_with_only_one_token_count_is_invalid():
     with pytest.raises(ValidationError):
         ModelUsage(model="claude-opus-5", input_tokens=12, output_tokens=None)
+
+
+def test_model_usage_failed_call_with_token_counts_is_invalid():
+    with pytest.raises(ValidationError):
+        ModelUsage(
+            model="claude-opus-5", outcome="error_response", input_tokens=12, output_tokens=2
+        )
 
 
 @pytest.fixture(
@@ -365,10 +381,13 @@ async def test_build_model_adapter_primary_overloaded_calls_primary_then_fallbac
     assert overloaded_primary_run.requested_models == ["claude-opus-5", "claude-sonnet-5"]
 
 
-async def test_build_model_adapter_primary_overloaded_usage_names_fallback_model(
+async def test_build_model_adapter_primary_overloaded_usage_lists_both_calls(
     overloaded_primary_run,
 ):
-    assert [u.model for u in overloaded_primary_run.usage] == ["claude-sonnet-5"]
+    assert [(u.model, u.outcome) for u in overloaded_primary_run.usage] == [
+        ("claude-opus-5", "error_response"),
+        ("claude-sonnet-5", "response"),
+    ]
 
 
 async def test_build_model_adapter_primary_timeout_usage_lists_both_calls(settings, fake_foundry):

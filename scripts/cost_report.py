@@ -30,9 +30,9 @@ PRICING_SOURCE = "platform.claude.com pricing, Claude in Microsoft Foundry, chec
 DEFAULT_CASES = ["APP-001", "APP-002", "APP-003"]
 ARTIFACTS = Path("artifacts")
 
-# measured: every model call reported its tokens. unknown: a call got no response (a timeout,
-# including a primary call before its fallback) or an attempt was cancelled first, so the cost
-# shown is a lower bound.
+# measured: every model call reported its tokens. unknown: a call failed without reporting them
+# (an error response or no response, including a primary call before its fallback) or an
+# attempt was cancelled first, so the cost shown is a lower bound.
 CostLabel = Literal["measured", "unknown"]
 UNREPORTED = "unreported"
 

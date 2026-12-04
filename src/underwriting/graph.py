@@ -51,12 +51,13 @@ type CaseUpdate = dict[str, Any]
 class CaseState(TypedDict, total=False):
     """The shared case record. Each stage writes only its own fields.
 
-    The entry point always sets the four Required fields; the others appear as stages run.
+    The entry point always sets the five Required fields; the others appear as stages run.
     """
 
     case_id: Required[str]
     run_id: Required[str]
     policy_version: Required[str]
+    policy_hash: Required[str]
     raw_application: Required[dict[str, Any]]
     validated_application: ValidatedApplication | None
     validation_issues: list[ValidationIssue]

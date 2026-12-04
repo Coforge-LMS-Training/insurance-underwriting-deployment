@@ -29,7 +29,9 @@ OPUS = ModelUsage(model="claude-opus-5", input_tokens=2000, output_tokens=500)
 # (2,000 x $2 + 500 x $10) / 1,000,000
 SONNET = ModelUsage(model="claude-sonnet-5", input_tokens=2000, output_tokens=500)
 # A primary call that timed out: it may have been billed, but reported no tokens.
-OPUS_UNREPORTED = ModelUsage(model="claude-opus-5", input_tokens=None, output_tokens=None)
+OPUS_UNREPORTED = ModelUsage(
+    model="claude-opus-5", outcome="no_response", input_tokens=None, output_tokens=None
+)
 
 
 def _attempt(

@@ -6,7 +6,7 @@ Using another provider means another adapter like `FoundryAdapter` and a change 
 """
 
 from dataclasses import dataclass
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import anthropic
 import httpx2
@@ -50,15 +50,18 @@ class FoundryAdapter:
             # include_raw=True always returns {"raw", "parsed", "parsing_error"}.
             result = cast(dict[str, Any], await structured.ainvoke(messages))
         # langchain-anthropic re-raises SDK errors as subclasses, so the SDK classes match.
+        # Every call is recorded. A failed one reports no usage, and whether it was billed isn't
+        # assumed, so its cost is unknown rather than zero.
         except anthropic.APIConnectionError as error:
-            # A timeout or dropped connection: the request may have been billed, but no
-            # usage came back, so the call is recorded with unknown usage.
-            record_usage(ModelUsage(model=self.deployment, input_tokens=None, output_tokens=None))
+            # A timeout or dropped connection.
+            record_usage(self._unreported("no_response"))
             raise ModelUnavailableError(f"{type(error).__name__}: {error}") from error
-        # Overloaded (529) and 503 are InternalServerErrors; error responses aren't billed.
+        # Overloaded (529) and 503 are InternalServerErrors.
         except (anthropic.RateLimitError, anthropic.InternalServerError) as error:
+            record_usage(self._unreported("error_response"))
             raise ModelUnavailableError(f"{type(error).__name__}: {error}") from error
         except anthropic.APIStatusError as error:
+            record_usage(self._unreported("error_response"))
             # Authentication, permission, unknown deployment, invalid request: retrying won't help.
             raise ModelRequestError(
                 f"{type(error).__name__} ({error.status_code}): {error}"
@@ -83,6 +86,11 @@ class FoundryAdapter:
                 f"{self.deployment} response did not match {schema.__name__} "
                 f"(stop_reason={stop_reason}): {error}"
             ) from error
+
+    def _unreported(self, outcome: Literal["error_response", "no_response"]) -> ModelUsage:
+        return ModelUsage(
+            model=self.deployment, outcome=outcome, input_tokens=None, output_tokens=None
+        )
 
     def _usage(self, metadata: UsageMetadata) -> ModelUsage:
         details = metadata.get("input_token_details", {})
