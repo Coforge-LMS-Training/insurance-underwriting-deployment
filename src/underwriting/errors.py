@@ -45,8 +45,12 @@ def is_retryable(error: BaseException) -> bool:
     return isinstance(error, (RetryableStageError, NodeTimeoutError))
 
 
+# Attempts per LLM stage, the first included.
+MAX_ATTEMPTS = 3
+
+
 def build_retry_policy(
-    *, max_attempts: int = 3, initial_interval: float = 1.0, jitter: bool = True
+    *, max_attempts: int = MAX_ATTEMPTS, initial_interval: float = 1.0, jitter: bool = True
 ) -> RetryPolicy:
     """3 attempts in total, exponential backoff with jitter, explicit predicate (PLAN.md §8).
 

@@ -45,7 +45,7 @@ as secrets and never printed.
 | `UNDERWRITING_REQUEST_TIMEOUT_S` | `45` | Timeout for one model request |
 | `UNDERWRITING_NODE_TIMEOUT_S` | `100` | Timeout for one agent attempt; must exceed two request timeouts, so the fallback has time to answer |
 | `UNDERWRITING_FAULT_MODE` | (unset) | `transient` or `persistent`; see [Fault injection](#fault-injection) |
-| `UNDERWRITING_FAULT_FAILURES` | `2` | How many calls a transient fault fails |
+| `UNDERWRITING_FAULT_FAILURES` | `2` | How many calls a transient fault fails: 1 or 2, so one of the 3 attempts succeeds |
 | `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | (unset) | Send traces to Langfuse; without them, runs are traced to JSONL only |
 | `LANGFUSE_BASE_URL` | Langfuse Cloud | The Langfuse host, when not the default |
 
@@ -100,7 +100,9 @@ Each run writes:
 
 `resume` continues a run on its own thread from the last checkpoint with pending work, without
 re-running completed stages. It refuses a run that never started, one that already finished, and
-one checkpointed under a different policy.
+one checkpointed under a different policy. The policy check compares a hash of the whole
+`data/policy_v1.json`, so any edit to the file counts as a different policy. Runs stopped before
+the hash covered the whole file can't be resumed either; start a new run of the case.
 
 Other commands:
 

@@ -1,5 +1,6 @@
 """A `ModelAdapter` around any LangChain chat model; each provider supplies its error classes."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal, cast
 
@@ -25,6 +26,12 @@ class ProviderErrors:
     # Any other error status (authentication, unknown model, invalid request): retrying
     # won't help.
     rejected: type[Exception]
+    # A response that reports a failure in its body, which LangChain raises as a ValueError:
+    # whether it means the model is unavailable or the request was rejected, or None when
+    # the ValueError isn't such a response.
+    failed_response: Callable[[ValueError], Literal["unavailable", "rejected"] | None] = lambda _: (
+        None
+    )
 
 
 @dataclass(frozen=True)
@@ -61,6 +68,13 @@ class ChatModelAdapter:
         except self.errors.rejected as error:
             record_usage(self._unreported("error_response"))
             raise ModelRequestError(f"{type(error).__name__}: {error}") from error
+        except ValueError as error:
+            failure = self.errors.failed_response(error)
+            if failure is None:
+                raise
+            record_usage(self._unreported("error_response"))
+            failed = ModelUnavailableError if failure == "unavailable" else ModelRequestError
+            raise failed(f"{self.model} reported a failure: {error}") from error
 
         raw = result["raw"]
         metadata = raw.usage_metadata if isinstance(raw, AIMessage) else None

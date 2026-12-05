@@ -75,19 +75,23 @@ def openai_response(
     refusal: bool = False,
     cached_tokens: int = 0,
     usage: bool = True,
+    error_code: str | None = None,
 ) -> dict:
-    """An OpenAI Responses API response, as the API returns it; `usage=False` omits its usage."""
+    """An OpenAI Responses API response, as the API returns it; `usage=False` omits its usage.
+
+    With `error_code`, the response reports a failure in its body, with HTTP status 200."""
     content = (
         {"type": "refusal", "refusal": text}
         if refusal
         else {"type": "output_text", "text": text, "annotations": []}
     )
-    status = "incomplete" if incomplete_reason else "completed"
+    status = "failed" if error_code else "incomplete" if incomplete_reason else "completed"
     return {
         "id": "resp_test",
         "object": "response",
         "created_at": 0,
         "status": status,
+        "error": {"code": error_code, "message": "simulated"} if error_code else None,
         "incomplete_details": {"reason": incomplete_reason} if incomplete_reason else None,
         "model": "gpt-4o-2024-08-06",
         "output": [

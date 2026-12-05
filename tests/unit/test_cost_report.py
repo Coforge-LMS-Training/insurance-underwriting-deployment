@@ -5,9 +5,11 @@ output_price) / 1,000,000, with Opus 5 at $5 / $25 and gpt-4o at $2.50 / $10 per
 gpt-4o's cached input tokens at $1.25.
 """
 
+import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from pydantic import ValidationError
 
 from scripts.cost_report import (
     PRICING_SOURCE,
@@ -21,6 +23,7 @@ from scripts.cost_report import (
 )
 from underwriting.models import ModelUsage
 from underwriting.observability import AttemptRecord, jsonl_writer
+from underwriting.schemas import MemoPoint
 from underwriting.service import RunResult, result_path
 
 START = datetime(2026, 12, 3, 12, 0, 0, tzinfo=UTC)
@@ -301,6 +304,64 @@ def test_latest_runs_picks_each_cases_most_recent_run(tmp_path):
     runs = latest_runs(tmp_path, ["APP-002"])
 
     assert [run.run_id for run in runs] == ["newer"]
+
+
+def _legacy_result(run: RunResult) -> dict:
+    saved = run.model_dump(mode="json")
+    # Old recommendations had points with text and codes, but no source_ids.
+    saved["final_recommendation"] = {
+        "decision": "refer",
+        "recommendation": {
+            "decision": "refer",
+            "headline": "Refer: prior claim",
+            "reason_codes": ["PRIOR_LOSSES"],
+            "uncertainty_reasons": [],
+            "information_requests": [],
+            "memo": {
+                "summary": "A prior claim needs review.",
+                "points": [{"text": "A prior loss occurred.", "codes": ["PRIOR_LOSSES"]}],
+            },
+        },
+        "guardrail_findings": [],
+    }
+    return saved
+
+
+def test_latest_runs_reads_a_legacy_memo_without_source_ids(tmp_path):
+    run = _run()
+    path = result_path(tmp_path, run.case_id, run.run_id)
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(_legacy_result(run)), encoding="utf-8")
+
+    selected = latest_runs(tmp_path, ["APP-002"])
+
+    assert (selected[0].run_id, selected[0].duration_ms) == ("run-1", 12_000.0)
+
+
+def test_latest_runs_selects_a_new_run_even_when_an_older_memo_has_no_source_ids(tmp_path):
+    older = _run(run_id="older")
+    path = result_path(tmp_path, older.case_id, older.run_id)
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(_legacy_result(older)), encoding="utf-8")
+    _save(tmp_path, _run(run_id="newer", started_at=START + timedelta(hours=1)))
+
+    assert [run.run_id for run in latest_runs(tmp_path, ["APP-002"])] == ["newer"]
+
+
+def test_latest_runs_rejects_a_result_without_duration(tmp_path):
+    run = _run()
+    saved = run.model_dump(mode="json", exclude={"duration_ms"})
+    path = result_path(tmp_path, run.case_id, run.run_id)
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(saved), encoding="utf-8")
+
+    with pytest.raises(CostReportError):
+        latest_runs(tmp_path, ["APP-002"])
+
+
+def test_legacy_result_support_does_not_allow_model_points_without_source_ids():
+    with pytest.raises(ValidationError):
+        MemoPoint.model_validate({"text": "A prior loss.", "codes": ["PRIOR_LOSSES"]})
 
 
 def test_latest_runs_keeps_the_requested_case_order(tmp_path):

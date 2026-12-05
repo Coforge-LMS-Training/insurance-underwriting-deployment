@@ -9,7 +9,7 @@ from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, model_validator
 
-from underwriting.errors import ConfigurationError
+from underwriting.errors import MAX_ATTEMPTS, ConfigurationError
 
 Effort = Literal["low", "medium", "high", "xhigh", "max"]
 FaultMode = Literal["transient", "persistent"]
@@ -45,6 +45,16 @@ class Settings(BaseModel):
         # before LangGraph cancels the node; otherwise the fallback could never answer.
         if 2 * self.request_timeout_s >= self.node_timeout_s:
             raise ValueError("2 x request_timeout_s must be lower than node_timeout_s")
+        return self
+
+    @model_validator(mode="after")
+    def _transient_fault_leaves_an_attempt(self) -> Self:
+        # A transient fault that fails every attempt would escalate like a persistent one,
+        # while the CLI says the call goes through.
+        if self.fault_mode == "transient" and self.fault_failures >= MAX_ATTEMPTS:
+            raise ValueError(
+                f"fault_failures must be lower than the {MAX_ATTEMPTS} attempts per stage"
+            )
         return self
 
     @classmethod

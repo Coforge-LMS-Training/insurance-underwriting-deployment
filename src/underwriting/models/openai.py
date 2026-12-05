@@ -4,21 +4,41 @@ outage of Claude in Foundry doesn't take the fallback down with it.
 This is the only module that constructs `ChatOpenAI` or imports the OpenAI SDK.
 """
 
+from typing import Literal
+
 import httpx2
 import openai
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_openai import ChatOpenAI
+from openai.types.responses import ResponseError
 from pydantic import SecretStr
 
 from underwriting.config import Settings
 from underwriting.models.chat import ChatModelAdapter, ProviderErrors
 
 OPENAI_ENDPOINT = "https://api.openai.com/v1"
+# Failure codes a response can report that mean an outage, like a 429 or 5xx status.
+UNAVAILABLE_CODES = {"server_error", "rate_limit_exceeded"}
+
+
+def failed_response(error: ValueError) -> Literal["unavailable", "rejected"] | None:
+    """What a Responses API failure means, from the response's own error code.
+
+    langchain-openai raises a response that reports a failure (HTTP 200, status "failed")
+    as ValueError(response.error); any other ValueError isn't one.
+    """
+    reported = error.args[0] if error.args else None
+    if not isinstance(reported, ResponseError):
+        return None
+    return "unavailable" if reported.code in UNAVAILABLE_CODES else "rejected"
+
+
 # APITimeoutError is an APIConnectionError.
 OPENAI_ERRORS = ProviderErrors(
     no_response=openai.APIConnectionError,
     unavailable=(openai.RateLimitError, openai.InternalServerError),
     rejected=openai.APIStatusError,
+    failed_response=failed_response,
 )
 
 

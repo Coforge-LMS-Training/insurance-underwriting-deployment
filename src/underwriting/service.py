@@ -14,11 +14,10 @@ from typing import Any, Literal
 from uuid import uuid4
 
 from langchain_core.runnables import RunnableConfig
-from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import StateSnapshot
 from pydantic import BaseModel, ConfigDict
 
-from underwriting.graph import CaseState, Dependencies
+from underwriting.graph import CaseState, Dependencies, UnderwritingGraph
 from underwriting.schemas import (
     FinalRecommendation,
     RiskAssessment,
@@ -93,7 +92,7 @@ async def process_application(
     case_id: str,
     raw_application: dict[str, Any],
     *,
-    graph: CompiledStateGraph,
+    graph: UnderwritingGraph,
     deps: Dependencies,
     results_dir: Path,
     run_id: str | None = None,
@@ -133,7 +132,7 @@ async def resume_run(
     case_id: str,
     run_id: str,
     *,
-    graph: CompiledStateGraph,
+    graph: UnderwritingGraph,
     deps: Dependencies,
     results_dir: Path,
 ) -> RunResult:
@@ -163,7 +162,8 @@ async def resume_run(
         if started_under != (deps.policy.policy_version, deps.policy.content_hash):
             raise PolicyMismatchError(
                 f"{case_id} run {run_id} started under policy {started_under[0]}; the loaded "
-                f"policy {deps.policy.policy_version} differs in version or contents"
+                f"policy {deps.policy.policy_version} differs in version or contents; start a "
+                "new run of the case"
             )
         history = [snapshot async for snapshot in graph.aget_state_history(config)]
         pending = next((snapshot for snapshot in history if snapshot.next), None)
@@ -184,7 +184,7 @@ async def resume_run(
 
 
 async def _run(
-    graph: CompiledStateGraph,
+    graph: UnderwritingGraph,
     config: RunnableConfig,
     *,
     case_id: str,
@@ -216,7 +216,7 @@ async def _run(
 
 
 async def _recover_result(
-    graph: CompiledStateGraph, config: RunnableConfig, results_dir: Path
+    graph: UnderwritingGraph, config: RunnableConfig, results_dir: Path
 ) -> RunResult:
     """Save a finished run's result from its checkpoints, without running any agent.
 
