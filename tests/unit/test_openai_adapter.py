@@ -15,7 +15,7 @@ from underwriting.errors import (
 )
 from underwriting.models import ModelUsage, Prompt
 from underwriting.models.chat import ChatModelAdapter
-from underwriting.models.openai import build_openai_adapter
+from underwriting.models.openai import build_openai_adapter, failed_response
 
 
 class Answer(BaseModel):
@@ -228,3 +228,47 @@ async def test_openai_adapter_rejected_status_raises_non_retryable_request_error
     error = await _error(settings, fake_openai)
 
     assert isinstance(error, ModelRequestError) and not is_retryable(error)
+
+
+# A response can report a failure in its body with HTTP status 200; langchain-openai then
+# raises a plain ValueError holding the response's error.
+
+
+@pytest.mark.parametrize(
+    "code", ["server_error", "rate_limit_exceeded"], ids=["server_error", "rate_limited"]
+)
+async def test_openai_adapter_failed_response_from_an_outage_raises_retryable_unavailable_error(
+    settings, fake_openai, code
+):
+    fake_openai.body = openai_response("", error_code=code)
+
+    error = await _error(settings, fake_openai)
+
+    assert isinstance(error, ModelUnavailableError) and is_retryable(error)
+
+
+async def test_openai_adapter_failed_response_for_the_request_raises_non_retryable_request_error(
+    settings, fake_openai
+):
+    fake_openai.body = openai_response("", error_code="invalid_prompt")
+
+    error = await _error(settings, fake_openai)
+
+    assert isinstance(error, ModelRequestError) and not is_retryable(error)
+
+
+async def test_openai_adapter_failed_response_records_the_call_with_unreported_usage(
+    settings, fake_openai
+):
+    fake_openai.body = openai_response("", error_code="server_error")
+
+    usage = await _usage_of_failed_call(settings, fake_openai)
+
+    assert usage == [
+        ModelUsage(model="gpt-4o", outcome="error_response", input_tokens=None, output_tokens=None)
+    ]
+
+
+def test_openai_failed_response_check_leaves_any_other_value_error_alone():
+    # A bug's ValueError must propagate, not be recorded as an outage or a rejection.
+    assert failed_response(ValueError("not a response")) is None

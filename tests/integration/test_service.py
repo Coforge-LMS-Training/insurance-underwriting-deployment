@@ -75,6 +75,19 @@ async def _stop_slowly_at_risk_scoring(tmp_path, attempts: list | None = None) -
         )
 
 
+async def _crash_during_risk_scoring(tmp_path) -> None:
+    """Run 'run-1' and cancel it during risk scoring, the way a crash or Ctrl-C stops it.
+
+    Intake and enrichment take 0.1 s each. No error handler runs, so the latest checkpoint
+    still has risk scoring to do.
+    """
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(
+            process(tmp_path, model(INTAKE_OK, ENRICHMENT_OK, SCORING_OK, delay_s=0.1)),
+            timeout=0.25,
+        )
+
+
 async def _fail_a_resume(tmp_path, delay_s: float = 0) -> None:
     """Resume 'run-1' with risk scoring's request rejected again, which stops it once more."""
     with pytest.raises(ModelRequestError):
@@ -413,6 +426,14 @@ async def test_service_resume_under_another_policy_is_rejected(tmp_path, other_p
         await _resume(tmp_path, model(SCORING_OK, MEMO_OK), policy=other_policy)
 
 
+async def test_service_resume_under_another_policy_says_to_start_a_new_run(tmp_path, other_policy):
+    await _stop_at_risk_scoring(tmp_path)
+
+    error = await error_from(_resume(tmp_path, model(SCORING_OK, MEMO_OK), policy=other_policy))
+
+    assert "start a new run of the case" in str(error)
+
+
 async def test_service_resume_under_another_policy_runs_no_agent(tmp_path, other_policy):
     await _stop_at_risk_scoring(tmp_path)
     scripted = model(SCORING_OK, MEMO_OK)
@@ -468,6 +489,16 @@ async def test_service_run_recovered_after_two_failed_invocations_counts_each_on
     await _fail_a_resume(tmp_path, delay_s=0.2)
 
     result = await _resume(tmp_path, model(SCORING_OK, MEMO_OK))
+
+    assert result.duration_ms >= 500
+
+
+async def test_service_run_resumed_after_a_crash_counts_the_resumed_stages_time(tmp_path):
+    # 0.2 s before the crash, then 0.15 s in each resumed stage: at least 500 ms. Without a
+    # checkpoint at the resume's start, its first stage would be lost, leaving about 350 ms.
+    await _crash_during_risk_scoring(tmp_path)
+
+    result = await _resume(tmp_path, model(SCORING_OK, MEMO_OK, delay_s=0.15))
 
     assert result.duration_ms >= 500
 

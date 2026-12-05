@@ -4,7 +4,7 @@
 **Companion files:**
 - `DOMAIN.md`: the business domain (restaurant BOP underwriting), what each agent does in business terms, the policy explained, and a full worked example. Read it before working on agents, prompts or policy.
 - `data/policy_v1.json`: the authoritative underwriting rules.
-- `assignment.md`: intended home for the lab requirements, rubric, evidence protocol and LaTeX report tracker. The file is missing from this checkout and needs to be restored or recreated before tracking evidence.
+- `assignment.md`: lab requirements and rubric restored from the supplied lab text, followed by the evidence protocol and LaTeX report tracker.
 - `AGENTS.md`: working rules for coding agents.
 
 ## 1. Objective and scope
@@ -337,8 +337,10 @@ Follow the lab's order: connect two agents, add tracing, confirm a clear trace, 
 - [x] Per case: model, dated pricing source, reported tokens, cost labeled measured or unknown, and end-to-end latency; plus mean and range across the three cases.
 - [x] Cross-check against Langfuse and explain any difference.
 - [x] Record every provider call's deployment, outcome and nullable usage, including a failed primary followed by a successful fallback. A run with unreported usage is labeled unknown and its known cost is a lower bound; cover this case in the cost-report tests.
-- [ ] Restore or recreate `assignment.md` as the evidence tracker before recording report evidence.
-- [ ] Write the analysis in section 6: compare the measured numbers with stated assumed budgets for a real-time and an overnight batch use case, name the bottleneck, give a specific conclusion, and note that three samples don't establish production percentiles.
+- [x] Read the cost and latency fields from historical result files regardless of memo schema version; test old and current results without changing the model output contract.
+- [x] Restore `assignment.md` from the supplied lab text and recreate the evidence tracker.
+- [x] Refresh the measured runs and cost table for the submitted implementation; done with runs `1fcb2e25`, `ada8c0b0` and `b1e8ea9c`.
+- [x] Write the analysis in section 6: compare the measured numbers with stated assumed budgets for a real-time and an overnight batch use case, name the bottleneck, give a specific conclusion, and note that three samples don't establish production percentiles.
 
 **Exit gate:** reproducible numbers and a justified conclusion.
 
@@ -364,7 +366,7 @@ Follow the lab's order: connect two agents, add tracing, confirm a clear trace, 
 
 ### Phase 6 — Part 6: CI pipeline and submission
 
-- [ ] CI runs `uv sync --locked`, `ruff check`, `ruff format --check`, `pytest -m "not llm"` over all agent code, tests and tracing. Fakes and temporary SQLite only; the Langfuse callback is not attached when keys are absent.
+- [x] CI runs `uv sync --locked`, `ruff check`, `ruff format --check`, `pytest -m "not llm"` over all agent code, tests and tracing. Fakes and temporary SQLite only; the Langfuse callback is not attached when keys are absent.
 - [x] README: setup, configuration, CLI usage, architecture summary, fault modes, limitations, production path.
 - [ ] Push the final commit and confirm CI is green on it.
 - [ ] Verify every report section against the submitted commit: for each item, `git diff <recorded sha>..HEAD -- <item files>`; recapture any item whose files changed.

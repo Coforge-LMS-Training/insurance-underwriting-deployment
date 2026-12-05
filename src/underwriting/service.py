@@ -162,7 +162,8 @@ async def resume_run(
         if started_under != (deps.policy.policy_version, deps.policy.content_hash):
             raise PolicyMismatchError(
                 f"{case_id} run {run_id} started under policy {started_under[0]}; the loaded "
-                f"policy {deps.policy.policy_version} differs in version or contents"
+                f"policy {deps.policy.policy_version} differs in version or contents; start a "
+                "new run of the case"
             )
         history = [snapshot async for snapshot in graph.aget_state_history(config)]
         pending = next((snapshot for snapshot in history if snapshot.next), None)

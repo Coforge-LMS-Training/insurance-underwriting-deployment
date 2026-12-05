@@ -86,6 +86,32 @@ def test_settings_zero_fault_failures_raises_configuration_error():
         Settings.from_env(CREDENTIALS | {"UNDERWRITING_FAULT_FAILURES": "0"})
 
 
+TRANSIENT = CREDENTIALS | {"UNDERWRITING_FAULT_MODE": "transient"}
+
+
+@pytest.mark.parametrize("failures", ["3", "4"], ids=["every_attempt", "more_than_attempts"])
+def test_settings_transient_fault_failing_every_attempt_raises_configuration_error(failures):
+    # Risk scoring gets three attempts; a transient fault must leave one to succeed.
+    with pytest.raises(ConfigurationError):
+        Settings.from_env(TRANSIENT | {"UNDERWRITING_FAULT_FAILURES": failures})
+
+
+def test_settings_transient_fault_leaving_the_last_attempt_is_accepted():
+    settings = Settings.from_env(TRANSIENT | {"UNDERWRITING_FAULT_FAILURES": "2"})
+
+    assert settings.fault_failures == 2
+
+
+def test_settings_persistent_fault_ignores_its_failure_count():
+    # A persistent fault fails every call, whatever the count says.
+    env = CREDENTIALS | {
+        "UNDERWRITING_FAULT_MODE": "persistent",
+        "UNDERWRITING_FAULT_FAILURES": "3",
+    }
+
+    assert Settings.from_env(env).fault_mode == "persistent"
+
+
 def test_settings_unknown_effort_raises_configuration_error():
     with pytest.raises(ConfigurationError):
         Settings.from_env({"UNDERWRITING_EFFORT": "extreme"})

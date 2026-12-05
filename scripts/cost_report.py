@@ -12,10 +12,11 @@ import argparse
 import statistics
 import sys
 from collections.abc import Sequence
+from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from rich.console import Console
 from rich.table import Table
 
@@ -48,6 +49,17 @@ UNREPORTED = "unreported"
 
 class CostReportError(Exception):
     """The traces or results can't be priced: missing, invalid, or outside the formula."""
+
+
+class CostRun(BaseModel):
+    """The saved result fields needed for cost and latency, independent of memo versions."""
+
+    model_config = ConfigDict(frozen=True, hide_input_in_errors=True)
+
+    case_id: str = Field(min_length=1)
+    run_id: str = Field(min_length=1)
+    started_at: datetime
+    duration_ms: float = Field(ge=0, allow_inf_nan=False)
 
 
 class CallCost(BaseModel):
@@ -108,7 +120,7 @@ def call_cost_usd(usage: ModelUsage) -> float | None:
     ) / 1_000_000
 
 
-def case_cost(run: RunResult, attempts: Sequence[AttemptRecord]) -> CaseCost:
+def case_cost(run: CostRun | RunResult, attempts: Sequence[AttemptRecord]) -> CaseCost:
     """The run's cost from its attempts, including failed ones, and its measured latency."""
     # A run ID is unique only within its case: the thread is {case_id}:{run_id}.
     own = [a for a in attempts if (a.case_id, a.run_id) == (run.case_id, run.run_id)]
@@ -146,7 +158,7 @@ def case_cost(run: RunResult, attempts: Sequence[AttemptRecord]) -> CaseCost:
     )
 
 
-def latest_runs(results_dir: Path, case_ids: Sequence[str]) -> list[RunResult]:
+def latest_runs(results_dir: Path, case_ids: Sequence[str]) -> list[CostRun]:
     """Each case's most recent saved result, in the order the cases were given."""
     runs = []
     for case_id in case_ids:
@@ -294,9 +306,10 @@ def _print(console: Console, cases: Sequence[CaseCost], summary: Summary) -> Non
     )
 
 
-def _load_result(path: Path) -> RunResult:
+def _load_result(path: Path) -> CostRun:
     try:
-        return RunResult.model_validate_json(path.read_text(encoding="utf-8"))
+        # Historical memo schemas differ, but the cost report never reads memo contents.
+        return CostRun.model_validate_json(path.read_text(encoding="utf-8"))
     except (OSError, ValidationError) as error:
         raise CostReportError(f"Can't read result {path}: {error}") from error
 

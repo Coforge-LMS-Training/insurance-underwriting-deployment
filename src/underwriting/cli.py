@@ -93,7 +93,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     try:
         return asyncio.run(_run(args, cases, settings, langfuse, callbacks))
-    except RunRejectedError as error:
+    # A missing key is found only when a case's model is built, inside the run.
+    except (RunRejectedError, ConfigurationError) as error:
         errors.print(str(error))
         return 1
     finally:
@@ -186,8 +187,8 @@ def render_run(
 ) -> RenderableType:
     """One panel per agent attempt of this run, in order, then the run's outcome.
 
-    Compact by default: each field the agent received or produced on one line, cut at the
-    panel's edge. The complete data is in the JSONL records, the result file and Langfuse.
+    Compact by default: each field the agent received or produced starts on its own line and
+    wraps at the panel's edge, so nothing is cut. `full` prints indented JSON instead.
     """
     # A run ID is unique only within its case: the thread is {case_id}:{run_id}.
     own = (a for a in attempts if (a.case_id, a.run_id) == (result.case_id, result.run_id))
@@ -224,8 +225,8 @@ def _json(value: Any) -> str:
 
 
 def _line(text: str) -> Text:
-    """One indented line, cut with an ellipsis at the panel's edge instead of wrapping."""
-    return _JSON_COLOURS(Text(f"  {text}", no_wrap=True, overflow="ellipsis"))
+    """One indented field, wrapped at the panel's edge: a trace is evidence, so nothing is cut."""
+    return _JSON_COLOURS(Text(f"  {text}", overflow="fold"))
 
 
 def _tokens(attempt: AttemptRecord) -> str:
