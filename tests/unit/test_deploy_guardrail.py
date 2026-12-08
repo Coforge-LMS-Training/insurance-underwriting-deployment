@@ -1,0 +1,389 @@
+"""Unit tests for the AWS guardrail wire contract, Lambda handler, and Lambda client."""
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from pydantic import ValidationError
+
+from deploy.contracts import GuardrailInvocation
+from deploy.guardrail_client import GuardrailInvocationError, LambdaGuardrailClient
+from deploy.lambda_guardrail import PolicyHashMismatchError, handler, process_guardrail_event
+from underwriting.errors import ConfigurationError
+from underwriting.policy import load_policy
+from underwriting.schemas import (
+    FinalRecommendation,
+    InformationRequest,
+    Memo,
+    MemoPoint,
+    ProposedRecommendation,
+    RecommendationInput,
+)
+
+POLICY = load_policy()
+PREPARED_APP_002 = RecommendationInput.model_validate_json(
+    (
+        Path(__file__).resolve().parents[2] / "data" / "risk_scoring_outputs" / "APP-002.json"
+    ).read_text(encoding="utf-8")
+)
+REASON_CODES = [
+    "PRIOR_LOSSES",
+    "HOOD_MAINTENANCE",
+    "SOLID_FUEL_COOKING",
+    "LIQUOR_SHARE",
+    "PROPERTY_PROTECTION",
+]
+VALID_MEMO = Memo(
+    summary="Wood-fired trattoria with prior duct fire and infrequent hood cleaning.",
+    points=[
+        MemoPoint(
+            text="Prior duct fire adds 20 risk points.",
+            codes=["PRIOR_LOSSES"],
+            source_ids=[],
+        )
+    ],
+)
+VALID_PROPOSAL = ProposedRecommendation(
+    decision="refer",
+    headline="Refer: score 55; PRIOR_LOSSES, HOOD_MAINTENANCE",
+    reason_codes=REASON_CODES,
+    uncertainty_reasons=[],
+    information_requests=[
+        InformationRequest(code=code, request=POLICY.information_requests[code])
+        for code in REASON_CODES
+    ],
+    memo=VALID_MEMO,
+)
+TAMPERED_APPROVE_PROPOSAL = ProposedRecommendation(
+    decision="approve",
+    headline="Approve: score 55; PRIOR_LOSSES",
+    reason_codes=["PRIOR_LOSSES"],
+    uncertainty_reasons=[],
+    information_requests=[],
+    memo=VALID_MEMO,
+)
+UNRECORDED_REASON_PROPOSAL = ProposedRecommendation(
+    decision="refer",
+    headline="Refer: score 55; NEW_VENTURE",
+    reason_codes=["PRIOR_LOSSES", "NEW_VENTURE"],
+    uncertainty_reasons=[],
+    information_requests=[],
+    memo=VALID_MEMO,
+)
+
+
+class _RecordingStore:
+    """In-memory fake DynamoDB store recording every saved decision item."""
+
+    def __init__(self) -> None:
+        self.items: list[dict[str, Any]] = []
+
+    def save(self, item: dict[str, Any]) -> None:
+        """Record one finalized decision item."""
+        self.items.append(item)
+
+
+class _ExplodingStore:
+    """Exploding fake proving DynamoDB is never written when validation fails."""
+
+    def save(self, item: dict[str, Any]) -> None:
+        """Fail the test if persistence is attempted."""
+        raise AssertionError("DynamoDB store must not be written when validation fails")
+
+
+def _invocation(
+    proposed: ProposedRecommendation = VALID_PROPOSAL,
+    *,
+    policy_version: str = POLICY.policy_version,
+    policy_hash: str = POLICY.content_hash,
+) -> GuardrailInvocation:
+    """Build a guardrail invocation from the prepared APP-002 fixture."""
+    return GuardrailInvocation(
+        case_id=PREPARED_APP_002.case_id,
+        run_id="run-123",
+        source_run_id=PREPARED_APP_002.source_run_id,
+        policy_version=policy_version,
+        policy_hash=policy_hash,
+        proposed=proposed,
+        validated=PREPARED_APP_002.validated_application,
+        enrichment=PREPARED_APP_002.enrichment_data,
+        assessment=PREPARED_APP_002.risk_assessment,
+    )
+
+
+def _event(
+    proposed: ProposedRecommendation = VALID_PROPOSAL,
+    *,
+    policy_version: str = POLICY.policy_version,
+    policy_hash: str = POLICY.content_hash,
+) -> dict[str, Any]:
+    """Serialize a guardrail invocation into a Lambda event dict."""
+    return _invocation(proposed, policy_version=policy_version, policy_hash=policy_hash).model_dump(
+        mode="json"
+    )
+
+
+async def _invoke_client(client: LambdaGuardrailClient) -> FinalRecommendation:
+    """Call a LambdaGuardrailClient with the prepared APP-002 fixture."""
+    return await client(
+        VALID_PROPOSAL,
+        case_id=PREPARED_APP_002.case_id,
+        run_id="run-123",
+        source_run_id=PREPARED_APP_002.source_run_id,
+        validated=PREPARED_APP_002.validated_application,
+        enrichment=PREPARED_APP_002.enrichment_data,
+        assessment=PREPARED_APP_002.risk_assessment,
+        policy=POLICY,
+    )
+
+
+def _ok_invoker(body: dict[str, Any], *, seen: list[tuple[str, bytes]] | None = None) -> Any:
+    """Build a fake Lambda invoker returning HTTP 200 with the given JSON body."""
+
+    def invoke(function_name: str, payload: bytes) -> dict[str, Any]:
+        if seen is not None:
+            seen.append((function_name, payload))
+        return {"StatusCode": 200, "PayloadBytes": json.dumps(body).encode("utf-8")}
+
+    return invoke
+
+
+# ---------- GuardrailInvocation contract ----------
+
+
+def test_guardrail_invocation_json_round_trip_preserves_contract():
+    original = _invocation()
+
+    rebuilt = GuardrailInvocation.model_validate_json(original.model_dump_json())
+
+    assert rebuilt == original
+
+
+def test_guardrail_invocation_blank_case_id_raises_validation_error():
+    payload = _event() | {"case_id": "   "}
+
+    with pytest.raises(ValidationError):
+        GuardrailInvocation.model_validate(payload)
+
+
+def test_guardrail_invocation_blank_run_id_raises_validation_error():
+    payload = _event() | {"run_id": ""}
+
+    with pytest.raises(ValidationError):
+        GuardrailInvocation.model_validate(payload)
+
+
+# ---------- lambda_guardrail: valid proposal ----------
+
+
+def test_process_guardrail_event_valid_proposal_returns_refer_decision():
+    store = _RecordingStore()
+
+    response = process_guardrail_event(_event(), policy=POLICY, store=store)
+
+    assert response["decision"] == "refer"
+
+
+def test_process_guardrail_event_valid_proposal_returns_empty_guardrail_findings():
+    store = _RecordingStore()
+
+    response = process_guardrail_event(_event(), policy=POLICY, store=store)
+
+    assert response["guardrail_findings"] == []
+
+
+def test_process_guardrail_event_valid_proposal_returns_valid_final_recommendation():
+    store = _RecordingStore()
+
+    response = process_guardrail_event(_event(), policy=POLICY, store=store)
+
+    assert FinalRecommendation.model_validate(response).decision == "refer"
+
+
+def test_process_guardrail_event_valid_proposal_saves_exactly_one_dynamodb_item():
+    store = _RecordingStore()
+
+    process_guardrail_event(_event(), policy=POLICY, store=store)
+
+    assert len(store.items) == 1
+
+
+def test_process_guardrail_event_valid_proposal_persists_case_and_run_keys():
+    store = _RecordingStore()
+
+    process_guardrail_event(_event(), policy=POLICY, store=store)
+
+    assert (store.items[0]["case_id"], store.items[0]["run_id"]) == ("APP-002", "run-123")
+
+
+def test_process_guardrail_event_valid_proposal_persists_final_decision():
+    store = _RecordingStore()
+
+    process_guardrail_event(_event(), policy=POLICY, store=store)
+
+    assert store.items[0]["decision"] == "refer"
+
+
+# ---------- lambda_guardrail: adversarial proposals ----------
+
+
+def test_process_guardrail_event_tampered_approve_proposal_forces_refer_response():
+    store = _RecordingStore()
+
+    response = process_guardrail_event(
+        _event(TAMPERED_APPROVE_PROPOSAL), policy=POLICY, store=store
+    )
+
+    assert response["decision"] == "refer"
+
+
+def test_process_guardrail_event_tampered_approve_proposal_records_decision_precedence_finding():
+    store = _RecordingStore()
+
+    response = process_guardrail_event(
+        _event(TAMPERED_APPROVE_PROPOSAL), policy=POLICY, store=store
+    )
+
+    assert [f["check"] for f in response["guardrail_findings"]] == ["decision_precedence"]
+
+
+def test_process_guardrail_event_tampered_approve_proposal_persists_forced_refer_not_approve():
+    store = _RecordingStore()
+
+    process_guardrail_event(_event(TAMPERED_APPROVE_PROPOSAL), policy=POLICY, store=store)
+
+    assert store.items[0]["decision"] == "refer"
+
+
+def test_process_guardrail_event_unrecorded_reason_code_flags_reason_codes_check():
+    store = _RecordingStore()
+
+    response = process_guardrail_event(
+        _event(UNRECORDED_REASON_PROPOSAL), policy=POLICY, store=store
+    )
+
+    assert [f["check"] for f in response["guardrail_findings"]] == ["reason_codes"]
+
+
+# ---------- lambda_guardrail: policy drift and invalid payloads ----------
+
+
+def test_process_guardrail_event_mismatched_policy_hash_raises_policy_hash_mismatch():
+    with pytest.raises(PolicyHashMismatchError):
+        process_guardrail_event(
+            _event(policy_hash="deadbeef"), policy=POLICY, store=_ExplodingStore()
+        )
+
+
+def test_process_guardrail_event_mismatched_policy_version_raises_policy_hash_mismatch():
+    with pytest.raises(PolicyHashMismatchError):
+        process_guardrail_event(_event(policy_version="v0"), policy=POLICY, store=_ExplodingStore())
+
+
+def test_process_guardrail_event_invalid_payload_raises_validation_error_without_saving():
+    with pytest.raises(ValidationError):
+        process_guardrail_event({"case_id": "APP-002"}, policy=POLICY, store=_ExplodingStore())
+
+
+def test_lambda_handler_missing_table_env_raises_configuration_error(monkeypatch):
+    monkeypatch.delenv("DECISIONS_TABLE_NAME", raising=False)
+
+    with pytest.raises(ConfigurationError, match="DECISIONS_TABLE_NAME"):
+        handler(_event(), None)
+
+
+# ---------- LambdaGuardrailClient ----------
+
+
+def test_lambda_guardrail_client_blank_function_name_raises_configuration_error():
+    with pytest.raises(ConfigurationError, match="GUARDRAIL_LAMBDA_NAME"):
+        LambdaGuardrailClient("   ", invoker=_ok_invoker({}))
+
+
+async def test_lambda_guardrail_client_invokes_configured_function_name():
+    seen: list[tuple[str, bytes]] = []
+    expected = FinalRecommendation(
+        decision="refer", recommendation=VALID_PROPOSAL, guardrail_findings=[]
+    )
+    client = LambdaGuardrailClient(
+        "underwriting-guardrail", invoker=_ok_invoker(expected.model_dump(mode="json"), seen=seen)
+    )
+
+    await _invoke_client(client)
+
+    assert seen[0][0] == "underwriting-guardrail"
+
+
+async def test_lambda_guardrail_client_sends_policy_hash_in_payload():
+    seen: list[tuple[str, bytes]] = []
+    expected = FinalRecommendation(
+        decision="refer", recommendation=VALID_PROPOSAL, guardrail_findings=[]
+    )
+    client = LambdaGuardrailClient(
+        "underwriting-guardrail", invoker=_ok_invoker(expected.model_dump(mode="json"), seen=seen)
+    )
+
+    await _invoke_client(client)
+
+    assert json.loads(seen[0][1])["policy_hash"] == POLICY.content_hash
+
+
+async def test_lambda_guardrail_client_valid_response_returns_final_recommendation():
+    expected = FinalRecommendation(
+        decision="refer", recommendation=VALID_PROPOSAL, guardrail_findings=[]
+    )
+    client = LambdaGuardrailClient(
+        "underwriting-guardrail", invoker=_ok_invoker(expected.model_dump(mode="json"))
+    )
+
+    actual = await _invoke_client(client)
+
+    assert actual == expected
+
+
+async def test_lambda_guardrail_client_function_error_raises_guardrail_invocation_error():
+    def failing_invoker(function_name: str, payload: bytes) -> dict[str, Any]:
+        return {
+            "StatusCode": 200,
+            "FunctionError": "Unhandled",
+            "PayloadBytes": b'{"errorMessage": "PolicyHashMismatchError"}',
+        }
+
+    client = LambdaGuardrailClient("underwriting-guardrail", invoker=failing_invoker)
+
+    with pytest.raises(GuardrailInvocationError, match="Unhandled"):
+        await _invoke_client(client)
+
+
+@pytest.mark.parametrize("status_code", [202, 400, 500], ids=["202_async", "400_bad", "500_err"])
+async def test_lambda_guardrail_client_non_200_status_raises_guardrail_invocation_error(
+    status_code,
+):
+    def bad_status_invoker(function_name: str, payload: bytes) -> dict[str, Any]:
+        return {"StatusCode": status_code, "PayloadBytes": b"{}"}
+
+    client = LambdaGuardrailClient("underwriting-guardrail", invoker=bad_status_invoker)
+
+    with pytest.raises(GuardrailInvocationError, match=str(status_code)):
+        await _invoke_client(client)
+
+
+async def test_lambda_guardrail_client_malformed_json_raises_guardrail_invocation_error():
+    def malformed_invoker(function_name: str, payload: bytes) -> dict[str, Any]:
+        return {"StatusCode": 200, "PayloadBytes": b"not-json"}
+
+    client = LambdaGuardrailClient("underwriting-guardrail", invoker=malformed_invoker)
+
+    with pytest.raises(GuardrailInvocationError):
+        await _invoke_client(client)
+
+
+async def test_lambda_guardrail_client_invoker_exception_raises_guardrail_invocation_error():
+    def exploding_invoker(function_name: str, payload: bytes) -> dict[str, Any]:
+        raise RuntimeError("socket timeout")
+
+    client = LambdaGuardrailClient("underwriting-guardrail", invoker=exploding_invoker)
+
+    with pytest.raises(GuardrailInvocationError, match="socket timeout"):
+        await _invoke_client(client)
