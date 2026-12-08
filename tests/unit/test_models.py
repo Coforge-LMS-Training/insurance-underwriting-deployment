@@ -473,6 +473,24 @@ async def test_build_model_adapter_without_openai_key_raises_configuration_error
         build_model_adapter(settings)
 
 
+def test_build_model_adapter_with_fallback_off_is_claude_alone_without_an_openai_key(settings):
+    settings = settings.model_copy(update={"use_fallback": False, "openai_api_key": None})
+
+    assert isinstance(build_model_adapter(settings), ChatModelAdapter)
+
+
+async def test_build_model_adapter_with_fallback_off_never_calls_openai(
+    settings, fake_foundry, fake_openai
+):
+    fake_foundry.failing = {"claude-opus-5": 529}
+    settings = settings.model_copy(update={"use_fallback": False})
+    adapter = _model(settings, fake_foundry, fake_openai)
+
+    await error_from(_generate(adapter))
+
+    assert fake_openai.requests == []
+
+
 # --- build_model_adapter: fault injection (PLAN.md Phase 5) ------------------------------
 
 

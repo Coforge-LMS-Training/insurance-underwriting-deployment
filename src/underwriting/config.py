@@ -30,6 +30,9 @@ class Settings(BaseModel):
     # The OpenAI model used only when the primary is unavailable. OpenAI shuts gpt-4o down
     # in its API on 14 Jan 2027; UNDERWRITING_FALLBACK_MODEL names its replacement.
     fallback_model: str = "gpt-4o"
+    # Off, only Claude is built and no OpenAI key is needed (the deployment and live CI).
+    # On, a missing OpenAI key is a configuration error, not a quietly absent fallback.
+    use_fallback: bool = True
     effort: Effort = "medium"
     max_output_tokens: int = Field(default=16_000, gt=0)
     request_timeout_s: float = Field(default=45.0, gt=0)
@@ -67,6 +70,7 @@ class Settings(BaseModel):
             "openai_api_key": "OPENAI_API_KEY",
             "model": "UNDERWRITING_MODEL",
             "fallback_model": "UNDERWRITING_FALLBACK_MODEL",
+            "use_fallback": "UNDERWRITING_USE_FALLBACK",
             "effort": "UNDERWRITING_EFFORT",
             "max_output_tokens": "UNDERWRITING_MAX_OUTPUT_TOKENS",
             "request_timeout_s": "UNDERWRITING_REQUEST_TIMEOUT_S",
