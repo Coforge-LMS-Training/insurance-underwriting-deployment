@@ -8,7 +8,7 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, Required, TypedDict
+from typing import Any, Literal, Protocol, Required, TypedDict
 
 import aiosqlite
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
@@ -74,6 +74,46 @@ class CaseState(TypedDict, total=False):
     escalation_reason: str | None
 
 
+class GuardrailCheck(Protocol):
+    """Checks a proposed recommendation and returns the finalized decision."""
+
+    async def __call__(
+        self,
+        proposed: ProposedRecommendation,
+        *,
+        case_id: str,
+        run_id: str,
+        source_run_id: str | None,
+        validated: ValidatedApplication,
+        enrichment: EnrichmentData,
+        assessment: RiskAssessment,
+        policy: Policy,
+    ) -> FinalRecommendation: ...
+
+
+async def _local_guardrail(
+    proposed: ProposedRecommendation,
+    *,
+    case_id: str,
+    run_id: str,
+    source_run_id: str | None,
+    validated: ValidatedApplication,
+    enrichment: EnrichmentData,
+    assessment: RiskAssessment,
+    policy: Policy,
+) -> FinalRecommendation:
+    """Run the deterministic guardrail in-process."""
+    # case_id/run_id/source_run_id are part of the GuardrailCheck contract for remote runners.
+    _ = (case_id, run_id, source_run_id)
+    return guardrail.check_recommendation(
+        proposed,
+        validated=validated,
+        enrichment=enrichment,
+        assessment=assessment,
+        policy=policy,
+    )
+
+
 @dataclass(frozen=True)
 class Dependencies:
     """What the agents are given, passed per run through LangGraph's runtime context."""
@@ -85,6 +125,7 @@ class Dependencies:
     # The system prompt the recommendation agent uses: `recommendation.prompt_version_for`.
     # No default, so an entrypoint can't forget it and get the Claude prompt on-prem.
     recommendation_prompt: str
+    guardrail_check: GuardrailCheck = _local_guardrail
 
 
 async def intake_node(state: CaseState, runtime: Runtime[Dependencies]) -> CaseUpdate:
@@ -202,8 +243,11 @@ async def guardrail_node(state: CaseState, runtime: Runtime[Dependencies]) -> Ca
             "the guardrail needs the proposal and the case it was made for; "
             "routing should prevent this"
         )
-    final = guardrail.check_recommendation(
+    final = await runtime.context.guardrail_check(
         proposed,
+        case_id=state["case_id"],
+        run_id=state["run_id"],
+        source_run_id=state.get("source_run_id"),
         validated=validated,
         enrichment=enrichment_data,
         assessment=assessment,

@@ -1,0 +1,20 @@
+# AWS Lambda ARM64 container image for the deterministic guardrail and DynamoDB writer.
+FROM astral/uv:0.13.6-python3.12-trixie-slim AS exporter
+WORKDIR /build
+COPY pyproject.toml uv.lock ./
+RUN uv export --frozen --no-dev --no-hashes --no-emit-project -o requirements.txt
+
+FROM public.ecr.aws/lambda/python:3.12
+
+# Install locked runtime dependencies into Lambda's task root (boto3 is pre-installed in base).
+COPY --from=exporter /build/requirements.txt ./
+RUN pip install --no-cache-dir -r requirements.txt -t "${LAMBDA_TASK_ROOT}" && rm requirements.txt
+
+# Copy shared underwriting package, thin deploy wrapper, and pinned policy without duplication.
+COPY src/underwriting "${LAMBDA_TASK_ROOT}/underwriting"
+COPY deploy "${LAMBDA_TASK_ROOT}/deploy"
+COPY data/policy_v1.json "${LAMBDA_TASK_ROOT}/data/policy_v1.json"
+
+ENV UNDERWRITING_POLICY_PATH="${LAMBDA_TASK_ROOT}/data/policy_v1.json"
+
+CMD ["deploy.lambda_guardrail.handler"]
