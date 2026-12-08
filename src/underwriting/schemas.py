@@ -30,6 +30,8 @@ def _stripped_or_none(value: Any) -> Any:
 # the strict date type then rejects anything else.
 DateOnly = Annotated[date, BeforeValidator(_date_only)]
 
+type Decision = Literal["approve", "refer", "deny"]
+
 
 class _Contract(BaseModel):
     # Strict: a wrong type (the string "yes", the number 0 as a date, true as a number) is
@@ -299,7 +301,7 @@ class InformationRequest(_Contract):
 class ProposedRecommendation(_Contract):
     """The decision, reasons and requests, all chosen by code; the memo explains them."""
 
-    decision: Literal["approve", "refer", "deny"]
+    decision: Decision
     # "Refer: score 55; PRIOR_LOSSES, ...", written by code from the decision, score and
     # reason codes, so it can't contradict the decision.
     headline: Text
@@ -323,7 +325,7 @@ class FinalRecommendation(_Contract):
     underwriter decides, seeing the proposal and each failed check.
     """
 
-    decision: Literal["approve", "refer", "deny"]
+    decision: Decision
     recommendation: ProposedRecommendation
     guardrail_findings: list[GuardrailFinding]
 
@@ -334,3 +336,4 @@ class StageFailure(_Contract):
     stage: str
     error_type: str
     message: str
+

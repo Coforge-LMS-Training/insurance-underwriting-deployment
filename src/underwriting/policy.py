@@ -16,7 +16,7 @@ from typing import Annotated, Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError, model_validator
 
 from underwriting.errors import ConfigurationError
-from underwriting.schemas import Application, Finding, RiskAssessment
+from underwriting.schemas import Application, Decision, Finding, RiskAssessment
 
 DEFAULT_POLICY_PATH = Path(__file__).resolve().parents[2] / "data" / "policy_v1.json"
 
@@ -191,7 +191,7 @@ class ReferralTrigger(_PolicyModel):
 
 
 class DecisionBand(_PolicyModel):
-    decision: Literal["approve", "refer", "deny"]
+    decision: Decision
     min_inclusive: int
     max_inclusive: int
 
@@ -233,7 +233,7 @@ class Policy(_PolicyModel):
         """The policy's rule of type `kind`; the validator guarantees there is exactly one."""
         return next(rule for rule in self.rules if isinstance(rule, kind))
 
-    def band(self, score: int) -> str:
+    def band(self, score: int) -> Decision:
         """The decision band a score falls in; the validator guarantees one exists."""
         return next(
             band.decision
@@ -241,7 +241,7 @@ class Policy(_PolicyModel):
             if band.min_inclusive <= score <= band.max_inclusive
         )
 
-    def decide(self, assessment: RiskAssessment, triggers: list[str]) -> str:
+    def decide(self, assessment: RiskAssessment, triggers: list[str]) -> Decision:
         """DECISION_PRECEDENCE, in order; the recommendation and the guardrail share it."""
         if assessment.knockouts or self.band(assessment.score_min) == "deny":
             return "deny"
