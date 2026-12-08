@@ -21,6 +21,23 @@ class GuardrailInvocationError(Exception):
     """The remote Guardrail Lambda failed or returned an unusable response."""
 
 
+class GuardrailCheck(Protocol):
+    """Checks a proposed recommendation and returns the finalized decision."""
+
+    async def __call__(
+        self,
+        proposed: ProposedRecommendation,
+        *,
+        case_id: str,
+        run_id: str,
+        source_run_id: str | None,
+        validated: ValidatedApplication,
+        enrichment: EnrichmentData,
+        assessment: RiskAssessment,
+        policy: Policy,
+    ) -> FinalRecommendation: ...
+
+
 class LambdaInvoker(Protocol):
     """Minimal sync invocation interface so tests can inject deterministic fakes."""
 

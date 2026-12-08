@@ -4,6 +4,7 @@ FROM astral/uv:0.13.6-python3.12-trixie-slim
 ENV UV_LINK_MODE=copy \
     UV_COMPILE_BYTECODE=1 \
     UV_PYTHON_DOWNLOADS=never \
+    PYTHONPATH=/app \
     UNDERWRITING_USE_FALLBACK=false
 
 RUN useradd --create-home app
@@ -11,15 +12,16 @@ WORKDIR /app
 RUN chown app /app
 USER app
 
-# Install locked dependencies (including AWS extra) first so code edits reuse the layer.
+# Install locked project dependencies first so code edits reuse the layer.
 COPY --chown=app pyproject.toml uv.lock .python-version README.md ./
-RUN uv sync --locked --extra aws --no-dev --no-install-project
+RUN uv sync --locked --no-dev --no-install-project
 
 # Copy only the source package, thin deploy wrapper, and bundled policy/prepared inputs.
 COPY --chown=app src ./src
 COPY --chown=app deploy ./deploy
 COPY --chown=app data ./data
-RUN uv sync --locked --extra aws --no-dev
+RUN uv sync --locked --no-dev \
+    && uv pip install --python .venv/bin/python --no-cache boto3==1.44.21
 
 # Secrets come from AWS Secrets Manager at runtime, never from the image.
 ENTRYPOINT [".venv/bin/python", "-m", "deploy.ecs_runner"]

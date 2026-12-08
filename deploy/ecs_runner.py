@@ -8,19 +8,26 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from dotenv import load_dotenv
+from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+from langgraph.graph import END, START, StateGraph
+from langgraph.runtime import Runtime
 from langgraph.types import RetryPolicy
 
-from deploy.guardrail_client import GuardrailInvocationError, LambdaGuardrailClient
+from deploy.guardrail_client import GuardrailCheck, GuardrailInvocationError, LambdaGuardrailClient
 from underwriting.agents.recommendation import prompt_version_for
 from underwriting.config import Settings
 from underwriting.deploy import ARTIFACTS, INPUTS_DIR, USAGE_ERROR, _log, _log_attempt
 from underwriting.errors import ConfigurationError
 from underwriting.graph import (
     DEFAULT_RETRY_POLICY,
+    CaseState,
+    CaseUpdate,
     Dependencies,
-    GuardrailCheck,
-    build_recommendation_graph,
+    UnderwritingGraph,
+    escalate,
+    handle_stage_error,
     open_checkpointer,
+    recommendation_node,
 )
 from underwriting.models import ModelAdapter, build_model_adapter
 from underwriting.observability import Tracer
@@ -44,6 +51,53 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def _build_ecs_recommendation_graph(
+    *,
+    node_timeout_s: float,
+    guardrail_check: GuardrailCheck,
+    retry_policy: RetryPolicy = DEFAULT_RETRY_POLICY,
+    checkpointer: AsyncSqliteSaver | None = None,
+) -> UnderwritingGraph:
+    """Compose the recommendation graph using the shared nodes and remote Guardrail Lambda."""
+
+    async def remote_guardrail_node(state: CaseState, runtime: Runtime[Dependencies]) -> CaseUpdate:
+        """Delegate guardrail verification and persistence to the remote Guardrail Lambda."""
+        proposed = state.get("proposed_recommendation")
+        validated = state.get("validated_application")
+        enrichment_data = state.get("enrichment_data")
+        assessment = state.get("risk_assessment")
+        if proposed is None or validated is None or enrichment_data is None or assessment is None:
+            raise ValueError("the guardrail needs the proposal and the case it was made for")
+        final = await guardrail_check(
+            proposed,
+            case_id=state["case_id"],
+            run_id=state["run_id"],
+            source_run_id=state.get("source_run_id"),
+            validated=validated,
+            enrichment=enrichment_data,
+            assessment=assessment,
+            policy=runtime.context.policy,
+        )
+        return {"final_recommendation": final, "status": "decided"}
+
+    graph = StateGraph(CaseState, context_schema=Dependencies)
+    graph.add_node(
+        "recommendation",
+        recommendation_node,
+        retry_policy=retry_policy,
+        timeout=node_timeout_s,
+        error_handler=handle_stage_error,
+    )
+    graph.add_node("guardrail", remote_guardrail_node)
+    graph.add_node("escalate", escalate)
+
+    graph.add_edge(START, "recommendation")
+    graph.add_edge("recommendation", "guardrail")
+    graph.add_edge("guardrail", END)
+    graph.add_edge("escalate", END)
+    return graph.compile(checkpointer=checkpointer)
+
+
 async def run_cases(
     case_ids: Sequence[str],
     settings: Settings,
@@ -62,8 +116,9 @@ async def run_cases(
     artifacts_dir.mkdir(parents=True, exist_ok=True)
     results_dir = artifacts_dir / "results"
     async with open_checkpointer(artifacts_dir / "checkpoints.sqlite") as checkpointer:
-        graph = build_recommendation_graph(
+        graph = _build_ecs_recommendation_graph(
             node_timeout_s=settings.node_timeout_s,
+            guardrail_check=guardrail_check,
             retry_policy=retry_policy,
             checkpointer=checkpointer,
         )
@@ -74,7 +129,6 @@ async def run_cases(
                 records=records,
                 tracer=tracer,
                 recommendation_prompt=prompt_version_for(settings.provider),
-                guardrail_check=guardrail_check,
             )
             result = await run_recommendation(
                 load_recommendation_input(inputs_dir, case_id),
