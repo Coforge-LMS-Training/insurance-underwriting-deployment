@@ -1,0 +1,93 @@
+{
+  "case_id": "APP-001",
+  "source_run_id": "d019c031-a0d2-439a-8874-d2aa16e1073e",
+  "policy_version": "v1",
+  "policy_hash": "30730f9937487e8bc05757ac0cb478661ac52886d9e1df7c6a71868ec047faa9",
+  "validated_application": {
+    "application": {
+      "case_id": "APP-001",
+      "submitted_on": "2026-12-01",
+      "business_id": "BUS-001",
+      "business_name": "Harbor Street Café",
+      "business_class": "cafe",
+      "locations": 1,
+      "annual_revenue": 650000,
+      "years_in_business": 8,
+      "alcohol_sales_pct": 0,
+      "property_coverage_requested": 150000,
+      "liability_coverage_requested": 1000000,
+      "solid_fuel_cooking": false,
+      "high_volume_cooking": false,
+      "fire_suppression_present": true,
+      "hood_cleaning_interval_months": 6,
+      "prior_claims_last_3_years": 0,
+      "business_description": "Neighborhood café serving breakfast and lunch: espresso drinks, pastries baked in-house, sandwiches and salads. Electric ovens and a flat-top griddle under a hood with a wet chemical suppression system. Open 7am to 3pm."
+    },
+    "business_summary": "Harbor Street Café is an 8-year-old single-location neighborhood café with $650,000 in annual revenue, serving breakfast and lunch items prepared on electric ovens and a flat-top griddle under a hood with wet chemical fire suppression, with no alcohol sales and no prior claims.",
+    "findings": [],
+    "discarded_findings": [],
+    "referral_triggers": []
+  },
+  "enrichment_data": {
+    "property_record": {
+      "record_id": "PROP-BUS-001",
+      "year_built": 2004,
+      "construction": "masonry_noncombustible",
+      "sprinklered": true,
+      "protection_class": 2
+    },
+    "claims_history": {
+      "record_id": "LOSS-BUS-001",
+      "claims": []
+    },
+    "missing_sources": [],
+    "claims_in_lookback": [],
+    "undeclared_claims": 0,
+    "findings": [],
+    "discarded_findings": [],
+    "referral_triggers": []
+  },
+  "risk_assessment": {
+    "knockouts": [],
+    "rule_results": [
+      {
+        "rule_id": "LIQUOR_SHARE",
+        "points_min": 0,
+        "points_max": 0
+      },
+      {
+        "rule_id": "SOLID_FUEL_COOKING",
+        "points_min": 0,
+        "points_max": 0
+      },
+      {
+        "rule_id": "HOOD_MAINTENANCE",
+        "points_min": 0,
+        "points_max": 0
+      },
+      {
+        "rule_id": "NEW_VENTURE",
+        "points_min": 0,
+        "points_max": 0
+      },
+      {
+        "rule_id": "PROPERTY_PROTECTION",
+        "points_min": 0,
+        "points_max": 0
+      },
+      {
+        "rule_id": "PRIOR_LOSSES",
+        "points_min": 0,
+        "points_max": 0
+      }
+    ],
+    "classifications": [],
+    "discarded_classifications": [],
+    "unknowns": [],
+    "score_min": 0,
+    "score_max": 0,
+    "requires_referral": false,
+    "explanation": "Harbor Street Café scores zero points across every rule: no alcohol sales (LIQUOR_SHARE 0), no solid fuel cooking (SOLID_FUEL_COOKING 0), hood cleaning every 6 months with fire suppression present (HOOD_MAINTENANCE 0 and PROPERTY_PROTECTION 0), and 8 years in business (NEW_VENTURE 0). There are no prior claims in the last 3 years, so no scored, unresolved, or classifiable claims contribute any loss points.",
+    "explanation_source": "model"
+  }
+}

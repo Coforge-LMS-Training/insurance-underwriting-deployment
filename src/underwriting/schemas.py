@@ -337,3 +337,18 @@ class StageFailure(_Contract):
     error_type: str
     message: str
 
+
+class RecommendationInput(_Contract):
+    """Everything the recommendation agent needs for one case, saved once risk scoring is done.
+
+    `source_run_id` names the run that produced it; the policy version and hash let the
+    recommendation step refuse an input prepared under a different policy.
+    """
+
+    case_id: str
+    source_run_id: str
+    policy_version: str
+    policy_hash: str
+    validated_application: ValidatedApplication
+    enrichment_data: EnrichmentData
+    risk_assessment: RiskAssessment

@@ -1,4 +1,6 @@
-"""The one entry point for a case: run it through the graph, save its result, resume a stopped run.
+"""The one entry point for a case: run it through the graph, save its result, resume a stopped run,
+prepare the recommendation agent's input by running it as far as risk scoring, or run the
+recommendation on such an input.
 
 Each run gets a new run_id and so a new checkpoint thread: it never inherits an earlier run's
 state, and its result file never overwrites another run's. A fresh run on a thread that already
@@ -20,6 +22,7 @@ from pydantic import BaseModel, ConfigDict
 from underwriting.graph import CaseState, Dependencies, UnderwritingGraph
 from underwriting.schemas import (
     FinalRecommendation,
+    RecommendationInput,
     RiskAssessment,
     StageFailure,
     ValidationIssue,
@@ -54,6 +57,10 @@ class PolicyMismatchError(RunNotResumableError):
     """The run started under a different policy version from the one loaded now."""
 
 
+class InputPolicyMismatchError(RunRejectedError):
+    """A recommendation input was prepared under a different policy from the one loaded now."""
+
+
 class RunResult(BaseModel):
     """What one run concluded, saved to {results_dir}/{case_id}/{run_id}.json."""
 
@@ -64,6 +71,8 @@ class RunResult(BaseModel):
     thread_id: str
     trace_id: str | None
     policy_version: str
+    # The run that prepared this one's input, when the earlier stages ran separately.
+    source_run_id: str | None = None
     status: Literal["decided", "escalated"]
     risk_assessment: RiskAssessment | None
     final_recommendation: FinalRecommendation | None
@@ -88,6 +97,20 @@ def result_path(results_dir: Path, case_id: str, run_id: str) -> Path:
     return results_dir / case_id / f"{run_id}.json"
 
 
+def recommendation_input_path(inputs_dir: Path, case_id: str) -> Path:
+    """One file per case: preparing the case again replaces it."""
+    return inputs_dir / f"{case_id}.json"
+
+
+def load_recommendation_input(inputs_dir: Path, case_id: str) -> RecommendationInput:
+    """A saved input, validated against its contract: an edited or damaged file is rejected."""
+    path = recommendation_input_path(inputs_dir, case_id)
+    prepared = RecommendationInput.model_validate_json(path.read_text(encoding="utf-8"))
+    if prepared.case_id != case_id:
+        raise CaseIdMismatchError(f"{path} holds the input for {prepared.case_id}, not {case_id}")
+    return prepared
+
+
 async def process_application(
     case_id: str,
     raw_application: dict[str, Any],
@@ -106,15 +129,113 @@ async def process_application(
     _check_case_id(case_id, raw_application)
     config = _config(case_id, run_id)
     with _claim(case_id, run_id):
-        # LangGraph would merge the new input into the old thread's state, carrying its decision.
-        if (await graph.aget_state(config)).values:
-            raise RunAlreadyExistsError(f"{case_id} run {run_id} already exists; use a new run_id")
+        await _reject_existing(graph, case_id, run_id)
+        return await _run(
+            graph,
+            config,
+            case_id=case_id,
+            run_id=run_id,
+            start=_start(case_id, run_id, raw_application, deps),
+            application=raw_application,
+            deps=deps,
+            results_dir=results_dir,
+        )
+
+
+async def prepare_recommendation_input(
+    case_id: str,
+    raw_application: dict[str, Any],
+    *,
+    graph: UnderwritingGraph,
+    deps: Dependencies,
+    results_dir: Path,
+    inputs_dir: Path,
+    run_id: str | None = None,
+) -> RecommendationInput | RunResult:
+    """Run a case on a new thread up to and including risk scoring, and save and return what
+    the recommendation agent needs to finish it elsewhere.
+
+    A case that escalates first (an incomplete application, missing records, a stage that kept
+    failing) has nothing to recommend on: its result is saved and returned instead, as
+    `process_application` would. The stopped run keeps its checkpoints, so `resume_run` can
+    still finish it locally. The graph must have a checkpointer, which the stop needs.
+    """
+    run_id = run_id or str(uuid4())
+    _check_case_id(case_id, raw_application)
+    config = _config(case_id, run_id)
+    with _claim(case_id, run_id):
+        await _reject_existing(graph, case_id, run_id)
+        started_at, clock = datetime.now(UTC), time.monotonic()
+        tagged: RunnableConfig = {**config, "metadata": {INVOCATION_KEY: uuid4().hex}}
+        with deps.tracer.trace_run(case_id, run_id, input=raw_application) as traced_run:
+            await graph.ainvoke(
+                _start(case_id, run_id, raw_application, deps),
+                tagged,
+                context=deps,
+                # Before recommendation, not after risk scoring: a risk scoring failure's error
+                # handler goes on to escalate, which must still run.
+                interrupt_before=["recommendation"],
+            )
+            stopped = (await graph.aget_state(config)).values
+            if stopped.get("status"):
+                result = _result(
+                    stopped,
+                    trace_id=deps.tracer.trace_id(),
+                    started_at=started_at,
+                    duration_ms=(time.monotonic() - clock) * 1000,
+                )
+                _save(result, results_dir)
+                traced_run.output = result
+                return result
+            prepared = RecommendationInput(
+                case_id=case_id,
+                source_run_id=run_id,
+                policy_version=stopped["policy_version"],
+                policy_hash=stopped["policy_hash"],
+                validated_application=stopped["validated_application"],
+                enrichment_data=stopped["enrichment_data"],
+                risk_assessment=stopped["risk_assessment"],
+            )
+            _write_atomically(recommendation_input_path(inputs_dir, case_id), prepared)
+            traced_run.output = prepared
+    return prepared
+
+
+async def run_recommendation(
+    prepared: RecommendationInput,
+    *,
+    graph: UnderwritingGraph,
+    deps: Dependencies,
+    results_dir: Path,
+    run_id: str | None = None,
+) -> RunResult:
+    """Finish a prepared case on a new thread: recommendation, then the guardrail.
+
+    `graph` is the recommendation graph. The input must come from the policy loaded now, so
+    the recommendation is made and checked under the rules its score was computed with.
+    """
+    case_id = prepared.case_id
+    if (prepared.policy_version, prepared.policy_hash) != (
+        deps.policy.policy_version,
+        deps.policy.content_hash,
+    ):
+        raise InputPolicyMismatchError(
+            f"{case_id}'s recommendation input was prepared under policy "
+            f"{prepared.policy_version}; the loaded policy {deps.policy.policy_version} differs "
+            "in version or contents; prepare the case again"
+        )
+    run_id = run_id or str(uuid4())
+    config = _config(case_id, run_id)
+    with _claim(case_id, run_id):
+        await _reject_existing(graph, case_id, run_id)
+        application = prepared.validated_application.application.model_dump(mode="json")
         start: CaseState = {
-            "case_id": case_id,
-            "run_id": run_id,
-            "policy_version": deps.policy.policy_version,
-            "policy_hash": deps.policy.content_hash,
-            "raw_application": raw_application,
+            # The application as intake validated it: the original submission wasn't saved.
+            **_start(case_id, run_id, application, deps),
+            "source_run_id": prepared.source_run_id,
+            "validated_application": prepared.validated_application,
+            "enrichment_data": prepared.enrichment_data,
+            "risk_assessment": prepared.risk_assessment,
         }
         return await _run(
             graph,
@@ -122,7 +243,7 @@ async def process_application(
             case_id=case_id,
             run_id=run_id,
             start=start,
-            application=raw_application,
+            application=application,
             deps=deps,
             results_dir=results_dir,
         )
@@ -266,6 +387,7 @@ def _result(
         thread_id=_thread_id(final["case_id"], final["run_id"]),
         trace_id=trace_id,
         policy_version=final["policy_version"],
+        source_run_id=final.get("source_run_id"),
         status=final["status"],
         risk_assessment=final.get("risk_assessment"),
         final_recommendation=final.get("final_recommendation"),
@@ -276,6 +398,24 @@ def _result(
         started_at=started_at,
         duration_ms=duration_ms,
     )
+
+
+async def _reject_existing(graph: UnderwritingGraph, case_id: str, run_id: str) -> None:
+    # LangGraph would merge the new input into the old thread's state, carrying its decision.
+    if (await graph.aget_state(_config(case_id, run_id))).values:
+        raise RunAlreadyExistsError(f"{case_id} run {run_id} already exists; use a new run_id")
+
+
+def _start(
+    case_id: str, run_id: str, raw_application: dict[str, Any], deps: Dependencies
+) -> CaseState:
+    return {
+        "case_id": case_id,
+        "run_id": run_id,
+        "policy_version": deps.policy.policy_version,
+        "policy_hash": deps.policy.content_hash,
+        "raw_application": raw_application,
+    }
 
 
 def _check_case_id(case_id: str, raw_application: dict[str, Any]) -> None:
@@ -314,9 +454,12 @@ def _config(case_id: str, run_id: str) -> RunnableConfig:
 
 
 def _save(result: RunResult, results_dir: Path) -> None:
-    """Write the result atomically: a crash mid-write leaves no partial result file."""
-    path = result_path(results_dir, result.case_id, result.run_id)
+    _write_atomically(result_path(results_dir, result.case_id, result.run_id), result)
+
+
+def _write_atomically(path: Path, contents: BaseModel) -> None:
+    """A crash mid-write leaves no partial file."""
     path.parent.mkdir(parents=True, exist_ok=True)
     partial = path.with_name(f"{path.name}.partial")
-    partial.write_text(result.model_dump_json(indent=2), encoding="utf-8")
+    partial.write_text(contents.model_dump_json(indent=2), encoding="utf-8")
     partial.replace(path)

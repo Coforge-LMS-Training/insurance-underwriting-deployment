@@ -1,0 +1,128 @@
+{
+  "case_id": "APP-012",
+  "source_run_id": "b7bbe1f2-8ab1-4835-be56-c0f7a260facd",
+  "policy_version": "v1",
+  "policy_hash": "30730f9937487e8bc05757ac0cb478661ac52886d9e1df7c6a71868ec047faa9",
+  "validated_application": {
+    "application": {
+      "case_id": "APP-012",
+      "submitted_on": "2026-12-01",
+      "business_id": "BUS-012",
+      "business_name": "Canal Street Noodle House",
+      "business_class": "limited_service_restaurant",
+      "locations": 1,
+      "annual_revenue": 740000,
+      "years_in_business": 11,
+      "alcohol_sales_pct": 0,
+      "property_coverage_requested": 175000,
+      "liability_coverage_requested": 1000000,
+      "solid_fuel_cooking": false,
+      "high_volume_cooking": false,
+      "fire_suppression_present": true,
+      "hood_cleaning_interval_months": 6,
+      "prior_claims_last_3_years": 1,
+      "business_description": "A noodle shop with an electric cooking line. The owner reports that the hood protection was upgraded after an older kitchen loss."
+    },
+    "business_summary": "Canal Street Noodle House is an 11-year-old single-location limited-service noodle shop with an electric cooking line, about $740,000 in annual revenue, no alcohol sales, and one prior claim in the last three years.",
+    "findings": [],
+    "discarded_findings": [],
+    "referral_triggers": []
+  },
+  "enrichment_data": {
+    "property_record": {
+      "record_id": "PROP-BUS-012",
+      "year_built": null,
+      "construction": null,
+      "sprinklered": true,
+      "protection_class": 3
+    },
+    "claims_history": {
+      "record_id": "LOSS-BUS-012",
+      "claims": [
+        {
+          "claim_id": "CLM-012-01",
+          "date_of_loss": "2024-04-18",
+          "coverage": null,
+          "cause_code": "FIRE-COOKING",
+          "amount_paid": null,
+          "description": "A fryer fire damaged the hood. At the time of the loss, no automatic suppression system was installed over the cooking line; the owner reported arranging an upgrade afterward."
+        }
+      ]
+    },
+    "missing_sources": [],
+    "claims_in_lookback": [
+      {
+        "claim_id": "CLM-012-01",
+        "date_of_loss": "2024-04-18",
+        "coverage": null,
+        "cause_code": "FIRE-COOKING",
+        "amount_paid": null,
+        "description": "A fryer fire damaged the hood. At the time of the loss, no automatic suppression system was installed over the cooking line; the owner reported arranging an upgrade afterward."
+      }
+    ],
+    "undeclared_claims": 0,
+    "findings": [
+      {
+        "category": "claim_contradicts_fire_suppression",
+        "quote": "no automatic suppression system was installed over the cooking line",
+        "field": null,
+        "implied_value": null,
+        "claim_id": "CLM-012-01"
+      },
+      {
+        "category": "claim_contradicts_cooking_type",
+        "quote": "A fryer fire damaged the hood",
+        "field": "high_volume_cooking",
+        "implied_value": true,
+        "claim_id": "CLM-012-01"
+      }
+    ],
+    "discarded_findings": [],
+    "referral_triggers": [
+      "RT_RECORDS_DISCREPANCY"
+    ]
+  },
+  "risk_assessment": {
+    "knockouts": [],
+    "rule_results": [
+      {
+        "rule_id": "LIQUOR_SHARE",
+        "points_min": 0,
+        "points_max": 0
+      },
+      {
+        "rule_id": "SOLID_FUEL_COOKING",
+        "points_min": 0,
+        "points_max": 0
+      },
+      {
+        "rule_id": "HOOD_MAINTENANCE",
+        "points_min": 0,
+        "points_max": 0
+      },
+      {
+        "rule_id": "NEW_VENTURE",
+        "points_min": 0,
+        "points_max": 0
+      },
+      {
+        "rule_id": "PROPERTY_PROTECTION",
+        "points_min": 0,
+        "points_max": 0
+      },
+      {
+        "rule_id": "PRIOR_LOSSES",
+        "points_min": 20,
+        "points_max": 20
+      }
+    ],
+    "classifications": [],
+    "discarded_classifications": [],
+    "unknowns": [],
+    "score_min": 20,
+    "score_max": 20,
+    "requires_referral": false,
+    "explanation": "All underwriting rules (LIQUOR_SHARE, SOLID_FUEL_COOKING, HOOD_MAINTENANCE, NEW_VENTURE, PROPERTY_PROTECTION) score 0 points, with no knockouts, reflecting no alcohol sales, no solid fuel cooking, 6-month hood cleaning with suppression present, and 11 years in business. The entire score therefore comes from prior loss history: the single claim CLM-012-01 is coded FIRE-COOKING and carries the 20-point cooking fire charge. There were no claims requiring classification and no unresolved fire claims.",
+    "explanation_source": "model"
+  }
+}

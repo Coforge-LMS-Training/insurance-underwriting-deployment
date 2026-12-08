@@ -1,0 +1,117 @@
+{
+  "case_id": "APP-002",
+  "source_run_id": "ac0e4f00-8433-430e-a937-0f39938e6c4b",
+  "policy_version": "v1",
+  "policy_hash": "30730f9937487e8bc05757ac0cb478661ac52886d9e1df7c6a71868ec047faa9",
+  "validated_application": {
+    "application": {
+      "case_id": "APP-002",
+      "submitted_on": "2026-12-01",
+      "business_id": "BUS-002",
+      "business_name": "Ember & Oak Trattoria",
+      "business_class": "full_service_restaurant",
+      "locations": 1,
+      "annual_revenue": 1200000,
+      "years_in_business": 5,
+      "alcohol_sales_pct": 22,
+      "property_coverage_requested": 250000,
+      "liability_coverage_requested": 1000000,
+      "solid_fuel_cooking": true,
+      "high_volume_cooking": false,
+      "fire_suppression_present": true,
+      "hood_cleaning_interval_months": 6,
+      "prior_claims_last_3_years": 1,
+      "business_description": "Full-service Italian restaurant specializing in wood-fired pizzas, with a beer and wine bar. Kitchen open until 11pm."
+    },
+    "business_summary": "Ember & Oak Trattoria is a five-year-old single-location full-service Italian restaurant specializing in wood-fired pizzas with a beer and wine bar, reporting $1.2M in annual revenue and 22% alcohol sales.",
+    "findings": [],
+    "discarded_findings": [],
+    "referral_triggers": []
+  },
+  "enrichment_data": {
+    "property_record": {
+      "record_id": "PROP-BUS-002",
+      "year_built": 1962,
+      "construction": "joisted_masonry",
+      "sprinklered": false,
+      "protection_class": 3
+    },
+    "claims_history": {
+      "record_id": "LOSS-BUS-002",
+      "claims": [
+        {
+          "claim_id": "CLM-002-01",
+          "date_of_loss": "2025-08-14",
+          "coverage": "property",
+          "cause_code": "FIRE-OTHER",
+          "amount_paid": 18400,
+          "description": "Fire originated in the exhaust duct serving the wood-burning oven and was put out by the hood suppression system. Smoke damage to the dining room; the restaurant was closed for 9 days."
+        }
+      ]
+    },
+    "missing_sources": [],
+    "claims_in_lookback": [
+      {
+        "claim_id": "CLM-002-01",
+        "date_of_loss": "2025-08-14",
+        "coverage": "property",
+        "cause_code": "FIRE-OTHER",
+        "amount_paid": 18400,
+        "description": "Fire originated in the exhaust duct serving the wood-burning oven and was put out by the hood suppression system. Smoke damage to the dining room; the restaurant was closed for 9 days."
+      }
+    ],
+    "undeclared_claims": 0,
+    "findings": [],
+    "discarded_findings": [],
+    "referral_triggers": []
+  },
+  "risk_assessment": {
+    "knockouts": [],
+    "rule_results": [
+      {
+        "rule_id": "LIQUOR_SHARE",
+        "points_min": 5,
+        "points_max": 5
+      },
+      {
+        "rule_id": "SOLID_FUEL_COOKING",
+        "points_min": 10,
+        "points_max": 10
+      },
+      {
+        "rule_id": "HOOD_MAINTENANCE",
+        "points_min": 15,
+        "points_max": 15
+      },
+      {
+        "rule_id": "NEW_VENTURE",
+        "points_min": 0,
+        "points_max": 0
+      },
+      {
+        "rule_id": "PROPERTY_PROTECTION",
+        "points_min": 5,
+        "points_max": 5
+      },
+      {
+        "rule_id": "PRIOR_LOSSES",
+        "points_min": 20,
+        "points_max": 20
+      }
+    ],
+    "classifications": [
+      {
+        "claim_id": "CLM-002-01",
+        "cooking_fire": true,
+        "quote": "originated in the exhaust duct serving the wood-burning oven"
+      }
+    ],
+    "discarded_classifications": [],
+    "unknowns": [],
+    "score_min": 55,
+    "score_max": 55,
+    "requires_referral": false,
+    "explanation": "The largest single driver is the prior loss CLM-002-01, which I classified as a cooking fire (it started in the exhaust duct serving the wood-burning oven) and so carries 20 points. The underwriting rules add 15 points for HOOD_MAINTENANCE (6-month cleaning interval) and 10 for SOLID_FUEL_COOKING, with smaller contributions of 5 each from LIQUOR_SHARE (22% alcohol sales) and PROPERTY_PROTECTION; NEW_VENTURE adds nothing at 5 years in business. There are no knockouts, no scored claims and no unresolved claims.",
+    "explanation_source": "model"
+  }
+}

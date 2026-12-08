@@ -1,0 +1,111 @@
+{
+  "case_id": "APP-003",
+  "source_run_id": "fc312fb2-2a33-426d-aa49-0cdcdcb987d7",
+  "policy_version": "v1",
+  "policy_hash": "30730f9937487e8bc05757ac0cb478661ac52886d9e1df7c6a71868ec047faa9",
+  "validated_application": {
+    "application": {
+      "case_id": "APP-003",
+      "submitted_on": "2026-12-01",
+      "business_id": "BUS-003",
+      "business_name": "Night Owl Grill & Tap",
+      "business_class": "full_service_restaurant",
+      "locations": 1,
+      "annual_revenue": 1850000,
+      "years_in_business": 2,
+      "alcohol_sales_pct": 38,
+      "property_coverage_requested": 300000,
+      "liability_coverage_requested": 1000000,
+      "solid_fuel_cooking": true,
+      "high_volume_cooking": true,
+      "fire_suppression_present": true,
+      "hood_cleaning_interval_months": 3,
+      "prior_claims_last_3_years": 1,
+      "business_description": "Late-night grill and taproom: burgers and steaks cooked over a charcoal grill and a gas charbroiler, with two dozen craft beers on tap. Kitchen open until 1am."
+    },
+    "business_summary": "Night Owl Grill & Tap is a two-year-old single-location full-service restaurant and taproom with $1.85M in annual revenue, serving charcoal-grilled and charbroiled burgers and steaks plus craft beer, with 38% of sales from alcohol.",
+    "findings": [],
+    "discarded_findings": [],
+    "referral_triggers": []
+  },
+  "enrichment_data": {
+    "property_record": {
+      "record_id": "PROP-BUS-003",
+      "year_built": 1988,
+      "construction": "joisted_masonry",
+      "sprinklered": true,
+      "protection_class": 4
+    },
+    "claims_history": {
+      "record_id": "LOSS-BUS-003",
+      "claims": [
+        {
+          "claim_id": "CLM-003-01",
+          "date_of_loss": "2025-03-22",
+          "coverage": "property",
+          "cause_code": "FIRE-COOKING",
+          "amount_paid": 26750,
+          "description": "Grease fire on the charbroiler spread into the hood; the suppression system discharged and put it out. Kitchen equipment replaced; closed for 4 days."
+        }
+      ]
+    },
+    "missing_sources": [],
+    "claims_in_lookback": [
+      {
+        "claim_id": "CLM-003-01",
+        "date_of_loss": "2025-03-22",
+        "coverage": "property",
+        "cause_code": "FIRE-COOKING",
+        "amount_paid": 26750,
+        "description": "Grease fire on the charbroiler spread into the hood; the suppression system discharged and put it out. Kitchen equipment replaced; closed for 4 days."
+      }
+    ],
+    "undeclared_claims": 0,
+    "findings": [],
+    "discarded_findings": [],
+    "referral_triggers": []
+  },
+  "risk_assessment": {
+    "knockouts": [],
+    "rule_results": [
+      {
+        "rule_id": "LIQUOR_SHARE",
+        "points_min": 15,
+        "points_max": 15
+      },
+      {
+        "rule_id": "SOLID_FUEL_COOKING",
+        "points_min": 10,
+        "points_max": 10
+      },
+      {
+        "rule_id": "HOOD_MAINTENANCE",
+        "points_min": 15,
+        "points_max": 15
+      },
+      {
+        "rule_id": "NEW_VENTURE",
+        "points_min": 15,
+        "points_max": 15
+      },
+      {
+        "rule_id": "PROPERTY_PROTECTION",
+        "points_min": 0,
+        "points_max": 0
+      },
+      {
+        "rule_id": "PRIOR_LOSSES",
+        "points_min": 20,
+        "points_max": 20
+      }
+    ],
+    "classifications": [],
+    "discarded_classifications": [],
+    "unknowns": [],
+    "score_min": 75,
+    "score_max": 75,
+    "requires_referral": false,
+    "explanation": "Most of the score comes from the fixed rule charges: LIQUOR_SHARE (15 points for 38% alcohol sales), HOOD_MAINTENANCE (15), NEW_VENTURE (15 for only 2 years in business) and SOLID_FUEL_COOKING (10), with PROPERTY_PROTECTION adding nothing since fire suppression is present. The single prior loss, CLM-003-01, carries cause code FIRE-COOKING and so scores as a cooking fire at 20 points. There were no claims requiring classification and no unresolved fire claims.",
+    "explanation_source": "model"
+  }
+}

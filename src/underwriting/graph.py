@@ -61,6 +61,8 @@ class CaseState(TypedDict, total=False):
     policy_version: Required[str]
     policy_hash: Required[str]
     raw_application: Required[dict[str, Any]]
+    # Set when the earlier stages ran in another run, which prepared this one's input.
+    source_run_id: str | None
     validated_application: ValidatedApplication | None
     validation_issues: list[ValidationIssue]
     enrichment_data: EnrichmentData | None
@@ -257,11 +259,7 @@ def build_graph(
     checkpointer: AsyncSqliteSaver | None = None,
 ) -> UnderwritingGraph:
     graph = StateGraph(CaseState, context_schema=Dependencies)
-    llm_stage = {
-        "retry_policy": retry_policy,
-        "timeout": node_timeout_s,
-        "error_handler": handle_stage_error,
-    }
+    llm_stage = _llm_stage(node_timeout_s, retry_policy)
     graph.add_node("intake", intake_node, **llm_stage)
     graph.add_node("enrichment", enrichment_node, **llm_stage)
     graph.add_node("risk_scoring", risk_scoring_node, **llm_stage)
@@ -278,6 +276,40 @@ def build_graph(
     graph.add_edge("guardrail", END)
     graph.add_edge("escalate", END)
     return graph.compile(checkpointer=checkpointer)
+
+
+def build_recommendation_graph(
+    *,
+    node_timeout_s: float,
+    retry_policy: RetryPolicy = DEFAULT_RETRY_POLICY,
+    checkpointer: AsyncSqliteSaver | None = None,
+) -> UnderwritingGraph:
+    """The pipeline from recommendation on, for a case whose earlier stages ran elsewhere.
+
+    Its start state carries their outputs, from a RecommendationInput. The nodes are the full
+    pipeline's own, so the agent, retries, timeout and escalation behave the same.
+    """
+    graph = StateGraph(CaseState, context_schema=Dependencies)
+    graph.add_node(
+        "recommendation", recommendation_node, **_llm_stage(node_timeout_s, retry_policy)
+    )
+    graph.add_node("guardrail", guardrail_node)
+    # handle_stage_error sends a failed stage here.
+    graph.add_node("escalate", escalate)
+
+    graph.add_edge(START, "recommendation")
+    graph.add_edge("recommendation", "guardrail")
+    graph.add_edge("guardrail", END)
+    graph.add_edge("escalate", END)
+    return graph.compile(checkpointer=checkpointer)
+
+
+def _llm_stage(node_timeout_s: float, retry_policy: RetryPolicy) -> dict[str, Any]:
+    return {
+        "retry_policy": retry_policy,
+        "timeout": node_timeout_s,
+        "error_handler": handle_stage_error,
+    }
 
 
 def checkpoint_serializer() -> JsonPlusSerializer:

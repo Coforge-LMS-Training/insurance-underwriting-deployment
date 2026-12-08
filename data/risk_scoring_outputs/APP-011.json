@@ -1,0 +1,142 @@
+{
+  "case_id": "APP-011",
+  "source_run_id": "d803ac45-3394-4ce8-bc68-6e7ca7ba32f5",
+  "policy_version": "v1",
+  "policy_hash": "30730f9937487e8bc05757ac0cb478661ac52886d9e1df7c6a71868ec047faa9",
+  "validated_application": {
+    "application": {
+      "case_id": "APP-011",
+      "submitted_on": "2026-12-01",
+      "business_id": "BUS-011",
+      "business_name": "Juniper Row Kitchen",
+      "business_class": "full_service_restaurant",
+      "locations": 1,
+      "annual_revenue": 1150000,
+      "years_in_business": 8,
+      "alcohol_sales_pct": 12,
+      "property_coverage_requested": 240000,
+      "liability_coverage_requested": 1000000,
+      "solid_fuel_cooking": false,
+      "high_volume_cooking": false,
+      "fire_suppression_present": true,
+      "hood_cleaning_interval_months": 6,
+      "prior_claims_last_3_years": 2,
+      "business_description": "A neighborhood kitchen with a small wine list, a seasonal menu, and an electric cooking line. The owner says equipment was updated after a prior loss."
+    },
+    "business_summary": "Juniper Row Kitchen is an 8-year-old single-location full-service restaurant with about $1.15M in annual revenue, 12% alcohol sales, an electric cooking line, fire suppression in place, and two prior claims in the last three years.",
+    "findings": [],
+    "discarded_findings": [],
+    "referral_triggers": []
+  },
+  "enrichment_data": {
+    "property_record": {
+      "record_id": "PROP-BUS-011",
+      "year_built": null,
+      "construction": null,
+      "sprinklered": true,
+      "protection_class": 4
+    },
+    "claims_history": {
+      "record_id": "LOSS-BUS-011",
+      "claims": [
+        {
+          "claim_id": "CLM-011-01",
+          "date_of_loss": "2024-03-15",
+          "coverage": null,
+          "cause_code": "FIRE-COOKING",
+          "amount_paid": null,
+          "description": "A fire started on the cooking line and the hood suppression system discharged."
+        },
+        {
+          "claim_id": "CLM-011-02",
+          "date_of_loss": "2025-09-08",
+          "coverage": null,
+          "cause_code": "FIRE-OTHER",
+          "amount_paid": null,
+          "description": "Smoke was noticed near the back prep area. Cooking equipment was nearby, but the adjuster could not establish where the fire started or whether the equipment was involved."
+        }
+      ]
+    },
+    "missing_sources": [],
+    "claims_in_lookback": [
+      {
+        "claim_id": "CLM-011-01",
+        "date_of_loss": "2024-03-15",
+        "coverage": null,
+        "cause_code": "FIRE-COOKING",
+        "amount_paid": null,
+        "description": "A fire started on the cooking line and the hood suppression system discharged."
+      },
+      {
+        "claim_id": "CLM-011-02",
+        "date_of_loss": "2025-09-08",
+        "coverage": null,
+        "cause_code": "FIRE-OTHER",
+        "amount_paid": null,
+        "description": "Smoke was noticed near the back prep area. Cooking equipment was nearby, but the adjuster could not establish where the fire started or whether the equipment was involved."
+      }
+    ],
+    "undeclared_claims": 0,
+    "findings": [],
+    "discarded_findings": [],
+    "referral_triggers": []
+  },
+  "risk_assessment": {
+    "knockouts": [],
+    "rule_results": [
+      {
+        "rule_id": "LIQUOR_SHARE",
+        "points_min": 0,
+        "points_max": 0
+      },
+      {
+        "rule_id": "SOLID_FUEL_COOKING",
+        "points_min": 0,
+        "points_max": 0
+      },
+      {
+        "rule_id": "HOOD_MAINTENANCE",
+        "points_min": 0,
+        "points_max": 0
+      },
+      {
+        "rule_id": "NEW_VENTURE",
+        "points_min": 0,
+        "points_max": 0
+      },
+      {
+        "rule_id": "PROPERTY_PROTECTION",
+        "points_min": 0,
+        "points_max": 0
+      },
+      {
+        "rule_id": "PRIOR_LOSSES",
+        "points_min": 30,
+        "points_max": 40
+      }
+    ],
+    "classifications": [],
+    "discarded_classifications": [
+      {
+        "classification": {
+          "claim_id": "CLM-011-02",
+          "cooking_fire": null,
+          "quote": null
+        },
+        "reason": "the model could not establish the cause"
+      }
+    ],
+    "unknowns": [
+      {
+        "rule_id": "PRIOR_LOSSES",
+        "reason_code": "UNC_CLAIM_CAUSE",
+        "source_id": "CLM-011-02"
+      }
+    ],
+    "score_min": 30,
+    "score_max": 40,
+    "requires_referral": true,
+    "explanation": "Points come from PRIOR_LOSSES 30-40. Unresolved: CLM-011-02 (UNC_CLAIM_CAUSE). Written by code from the verified result.",
+    "explanation_source": "code"
+  }
+}
