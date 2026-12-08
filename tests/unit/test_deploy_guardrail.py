@@ -174,6 +174,13 @@ def test_guardrail_invocation_blank_run_id_raises_validation_error():
         GuardrailInvocation.model_validate(payload)
 
 
+def test_guardrail_invocation_mismatched_case_id_raises_validation_error():
+    payload = _event() | {"case_id": "APP-999"}
+
+    with pytest.raises(ValidationError, match="APP-999"):
+        GuardrailInvocation.model_validate(payload)
+
+
 # ---------- lambda_guardrail: valid proposal ----------
 
 
@@ -284,6 +291,13 @@ def test_process_guardrail_event_mismatched_policy_version_raises_policy_hash_mi
 def test_process_guardrail_event_invalid_payload_raises_validation_error_without_saving():
     with pytest.raises(ValidationError):
         process_guardrail_event({"case_id": "APP-002"}, policy=POLICY, store=_ExplodingStore())
+
+
+def test_process_guardrail_event_mismatched_case_id_raises_without_saving():
+    payload = _event() | {"case_id": "APP-999"}
+
+    with pytest.raises(ValidationError):
+        process_guardrail_event(payload, policy=POLICY, store=_ExplodingStore())
 
 
 def test_lambda_handler_missing_table_env_raises_configuration_error(monkeypatch):
