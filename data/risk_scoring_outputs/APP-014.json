@@ -1,0 +1,93 @@
+{
+  "case_id": "APP-014",
+  "source_run_id": "b275f057-091e-4e25-aa75-584171865599",
+  "policy_version": "v1",
+  "policy_hash": "30730f9937487e8bc05757ac0cb478661ac52886d9e1df7c6a71868ec047faa9",
+  "validated_application": {
+    "application": {
+      "case_id": "APP-014",
+      "submitted_on": "2026-12-01",
+      "business_id": "BUS-014",
+      "business_name": "Willow Corner Café",
+      "business_class": "cafe",
+      "locations": 1,
+      "annual_revenue": 560000,
+      "years_in_business": 9,
+      "alcohol_sales_pct": 0,
+      "property_coverage_requested": 155000,
+      "liability_coverage_requested": 1000000,
+      "solid_fuel_cooking": false,
+      "high_volume_cooking": false,
+      "fire_suppression_present": true,
+      "hood_cleaning_interval_months": 6,
+      "prior_claims_last_3_years": 0,
+      "business_description": "A café with an electric kitchen. Independent courier companies collect takeout orders; we own no delivery vehicles. On Fridays a musician plays for seated customers, with no dancing. The drinks menu includes nonalcoholic beer."
+    },
+    "business_summary": "Willow Corner Café is a single-location café with nine years in business, roughly $560,000 in annual revenue, no alcohol sales, an electric kitchen with fire suppression, and no claims in the past three years.",
+    "findings": [],
+    "discarded_findings": [],
+    "referral_triggers": []
+  },
+  "enrichment_data": {
+    "property_record": {
+      "record_id": "PROP-BUS-014",
+      "year_built": null,
+      "construction": null,
+      "sprinklered": true,
+      "protection_class": 4
+    },
+    "claims_history": {
+      "record_id": "LOSS-BUS-014",
+      "claims": []
+    },
+    "missing_sources": [],
+    "claims_in_lookback": [],
+    "undeclared_claims": 0,
+    "findings": [],
+    "discarded_findings": [],
+    "referral_triggers": []
+  },
+  "risk_assessment": {
+    "knockouts": [],
+    "rule_results": [
+      {
+        "rule_id": "LIQUOR_SHARE",
+        "points_min": 0,
+        "points_max": 0
+      },
+      {
+        "rule_id": "SOLID_FUEL_COOKING",
+        "points_min": 0,
+        "points_max": 0
+      },
+      {
+        "rule_id": "HOOD_MAINTENANCE",
+        "points_min": 0,
+        "points_max": 0
+      },
+      {
+        "rule_id": "NEW_VENTURE",
+        "points_min": 0,
+        "points_max": 0
+      },
+      {
+        "rule_id": "PROPERTY_PROTECTION",
+        "points_min": 0,
+        "points_max": 0
+      },
+      {
+        "rule_id": "PRIOR_LOSSES",
+        "points_min": 0,
+        "points_max": 0
+      }
+    ],
+    "classifications": [],
+    "discarded_classifications": [],
+    "unknowns": [],
+    "score_min": 0,
+    "score_max": 0,
+    "requires_referral": false,
+    "explanation": "No points accrue from any rule: LIQUOR_SHARE is 0 with no alcohol sales, SOLID_FUEL_COOKING is 0 since no solid fuel cooking is used, HOOD_MAINTENANCE is 0 with 6-month cleaning intervals and fire suppression present, NEW_VENTURE is 0 at 9 years in business, and PROPERTY_PROTECTION is 0. There are no prior claims in the last 3 years, so no scored, unresolved, or classifiable claims contribute any loss points. With no knockouts and every rule range at [0, 0], the score is driven entirely by the absence of risk factors and loss history.",
+    "explanation_source": "model"
+  }
+}
