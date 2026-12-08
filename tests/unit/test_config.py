@@ -21,6 +21,16 @@ def test_settings_only_credentials_set_fallback_is_gpt_4o(default_settings):
     assert default_settings.fallback_model == "gpt-4o"
 
 
+def test_settings_only_credentials_set_fallback_is_on(default_settings):
+    assert default_settings.use_fallback is True
+
+
+def test_settings_use_fallback_false_is_read_from_the_environment():
+    settings = Settings.from_env(CREDENTIALS | {"UNDERWRITING_USE_FALLBACK": "false"})
+
+    assert settings.use_fallback is False
+
+
 def test_settings_openai_api_key_is_read_from_the_environment():
     settings = Settings.from_env(CREDENTIALS | {"OPENAI_API_KEY": SENTINEL_KEY})
 

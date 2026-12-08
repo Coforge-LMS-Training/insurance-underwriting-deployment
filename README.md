@@ -37,9 +37,10 @@ as secrets and never printed.
 | `ANTHROPIC_FOUNDRY_API_KEY` | (required) | Key for the Foundry resource |
 | `ANTHROPIC_FOUNDRY_RESOURCE` | | Foundry resource name, e.g. `my-resource`; set this or the base URL, not both |
 | `ANTHROPIC_FOUNDRY_BASE_URL` | | Full Foundry endpoint, in place of the resource name |
-| `OPENAI_API_KEY` | (required) | Key for the OpenAI fallback model |
+| `OPENAI_API_KEY` | (required while the fallback is on) | Key for the OpenAI fallback model |
 | `UNDERWRITING_MODEL` | `claude-opus-5` | The primary model's Foundry deployment name |
 | `UNDERWRITING_FALLBACK_MODEL` | `gpt-4o` | The OpenAI model used when the primary is unavailable |
+| `UNDERWRITING_USE_FALLBACK` | `true` | `false` builds Claude alone, with no OpenAI fallback or key |
 | `UNDERWRITING_EFFORT` | `medium` | Claude's effort level: `low`, `medium`, `high`, `xhigh` or `max` |
 | `UNDERWRITING_MAX_OUTPUT_TOKENS` | `16000` | Output token cap per call |
 | `UNDERWRITING_REQUEST_TIMEOUT_S` | `45` | Timeout for one model request |
