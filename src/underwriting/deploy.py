@@ -22,6 +22,7 @@ from typing import Any
 
 from dotenv import load_dotenv
 
+from underwriting.agents.recommendation import LOCAL_PROMPT_VERSION, PROMPT_VERSION
 from underwriting.config import Settings
 from underwriting.errors import ConfigurationError
 from underwriting.graph import (
@@ -101,7 +102,13 @@ async def _run(command: str, case_ids: list[str], settings: Settings) -> int:
     def deps_for(case_id: str) -> Dependencies:
         # A model per case: an injected fault applies to one case only.
         model = build_model_adapter(settings, case_id=case_id)
-        return Dependencies(policy=policy, model=model, records=records, tracer=tracer)
+        return Dependencies(
+            policy=policy,
+            model=model,
+            records=records,
+            tracer=tracer,
+            recommendation_prompt=recommendation_prompt(settings),
+        )
 
     ARTIFACTS.mkdir(exist_ok=True)
     async with open_checkpointer(ARTIFACTS / "checkpoints.sqlite") as checkpointer:
@@ -133,6 +140,11 @@ async def _run(command: str, case_ids: list[str], settings: Settings) -> int:
             )
             _log("result", **result.model_dump(mode="json"))
     return 0
+
+
+def recommendation_prompt(settings: Settings) -> str:
+    """The local-model prompt on-prem; Claude keeps the prompt it was evaluated with."""
+    return LOCAL_PROMPT_VERSION if settings.provider == "ollama" else PROMPT_VERSION
 
 
 def _log_attempt(record: AttemptRecord) -> None:

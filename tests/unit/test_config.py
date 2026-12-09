@@ -31,6 +31,27 @@ def test_settings_use_fallback_false_is_read_from_the_environment():
     assert settings.use_fallback is False
 
 
+def test_settings_only_credentials_set_provider_is_foundry(default_settings):
+    assert default_settings.provider == "foundry"
+
+
+def test_settings_only_credentials_set_ollama_model_is_gemma_3_12b(default_settings):
+    assert default_settings.ollama_model == "gemma3:12b"
+
+
+def test_settings_ollama_provider_and_model_are_read_from_the_environment():
+    env = {"UNDERWRITING_PROVIDER": "ollama", "OLLAMA_MODEL": "qwen3.5:9b"}
+
+    settings = Settings.from_env(env)
+
+    assert (settings.provider, settings.ollama_model) == ("ollama", "qwen3.5:9b")
+
+
+def test_settings_unknown_provider_raises_configuration_error():
+    with pytest.raises(ConfigurationError):
+        Settings.from_env(CREDENTIALS | {"UNDERWRITING_PROVIDER": "bedrock"})
+
+
 def test_settings_openai_api_key_is_read_from_the_environment():
     settings = Settings.from_env(CREDENTIALS | {"OPENAI_API_KEY": SENTINEL_KEY})
 

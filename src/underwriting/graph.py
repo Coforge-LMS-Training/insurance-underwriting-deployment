@@ -82,6 +82,8 @@ class Dependencies:
     model: ModelAdapter
     records: RecordsProvider
     tracer: Tracer
+    # The system prompt the recommendation agent uses; the local-model one on-prem.
+    recommendation_prompt: str = recommendation.PROMPT_VERSION
 
 
 async def intake_node(state: CaseState, runtime: Runtime[Dependencies]) -> CaseUpdate:
@@ -173,7 +175,7 @@ async def recommendation_node(state: CaseState, runtime: Runtime[Dependencies]) 
             "enrichment_data": enrichment_data,
             "risk_assessment": assessment,
         },
-        prompt_version=recommendation.PROMPT_VERSION,
+        prompt_version=deps.recommendation_prompt,
     ) as attempt:
         proposed = await recommendation.recommendation_agent(
             validated,
@@ -182,6 +184,7 @@ async def recommendation_node(state: CaseState, runtime: Runtime[Dependencies]) 
             policy=deps.policy,
             model=deps.model,
             record_usage=attempt.record_usage,
+            prompt_version=deps.recommendation_prompt,
         )
         attempt.output = proposed
     return {"proposed_recommendation": proposed}

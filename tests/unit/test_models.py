@@ -491,6 +491,20 @@ async def test_build_model_adapter_with_fallback_off_never_calls_openai(
     assert fake_openai.requests == []
 
 
+def test_build_model_adapter_ollama_provider_needs_no_cloud_credentials():
+    # No Foundry or OpenAI key: on-prem runs make no cloud call.
+    settings = Settings(provider="ollama")
+
+    assert build_model_adapter(settings).model == "gemma3:12b"
+
+
+def test_build_model_adapter_ollama_provider_has_no_cloud_fallback(settings):
+    # The fallback is on and its key is set, yet the local model stands alone.
+    settings = settings.model_copy(update={"provider": "ollama"})
+
+    assert isinstance(build_model_adapter(settings), ChatModelAdapter)
+
+
 # --- build_model_adapter: fault injection (PLAN.md Phase 5) ------------------------------
 
 
