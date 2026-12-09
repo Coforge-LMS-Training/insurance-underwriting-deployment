@@ -25,6 +25,7 @@ from rich.json import JSON
 from rich.panel import Panel
 from rich.text import Text
 
+from underwriting.agents.recommendation import prompt_version_for
 from underwriting.config import Settings
 from underwriting.errors import ConfigurationError
 from underwriting.graph import Dependencies, build_graph, open_checkpointer
@@ -140,7 +141,13 @@ async def _run(
         model = build_model_adapter(settings, case_id=case_id, callbacks=callbacks)
         if isinstance(model, FaultInjectingAdapter):
             console.print(Text(_fault_notice(settings, case_id), style="bold yellow"))
-        return Dependencies(policy=policy, model=model, records=records, tracer=tracer)
+        return Dependencies(
+            policy=policy,
+            model=model,
+            records=records,
+            tracer=tracer,
+            recommendation_prompt=prompt_version_for(settings.provider),
+        )
 
     ARTIFACTS.mkdir(exist_ok=True)
     async with open_checkpointer(ARTIFACTS / "checkpoints.sqlite") as checkpointer:

@@ -9,8 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from underwriting.config import Settings
-from underwriting.deploy import USAGE_ERROR, main, parse_args, recommendation_prompt
+from underwriting.deploy import USAGE_ERROR, main, parse_args
 
 # Every variable the entry point reads; each test sets only the ones it needs.
 ENV_VARS = [
@@ -76,14 +75,6 @@ def test_deploy_recommend_command_takes_one_or_more_case_ids():
 
 def test_deploy_prepare_of_an_unknown_case_exits_with_a_usage_error(workdir):
     assert main(["prepare", "APP-999"]) == USAGE_ERROR
-
-
-def test_deploy_on_prem_uses_the_local_model_prompt():
-    assert recommendation_prompt(Settings(provider="ollama")) == "recommendation_local_v1"
-
-
-def test_deploy_with_claude_keeps_the_evaluated_prompt():
-    assert recommendation_prompt(Settings()) == "recommendation_v2"
 
 
 # prepare, end to end

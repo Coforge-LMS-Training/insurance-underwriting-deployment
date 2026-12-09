@@ -6,6 +6,7 @@ from langchain_core.runnables import RunnableConfig
 from pydantic import BaseModel
 
 from tests.fakes import BilledFailure, NoResponse, ScriptedAdapter
+from underwriting.agents.recommendation import PROMPT_VERSION
 from underwriting.errors import StructuredOutputError, build_retry_policy
 from underwriting.graph import CaseState, Dependencies, build_graph, open_checkpointer
 from underwriting.models import ModelAdapter
@@ -126,6 +127,7 @@ def dependencies(
         model=scripted or model(*FULL_RUN),
         records=records,
         tracer=tracer or Tracer(write=sink.append),
+        recommendation_prompt=PROMPT_VERSION,
     )
 
 

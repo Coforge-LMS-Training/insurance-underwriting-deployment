@@ -10,6 +10,7 @@ from underwriting.agents.recommendation import (
     DECISION_WORDS,
     LOCAL_PROMPT_VERSION,
     PROMPTS_DIR,
+    prompt_version_for,
     recommendation_agent,
 )
 from underwriting.config import Settings
@@ -693,6 +694,14 @@ async def test_recommendation_prompt_by_default_is_the_evaluated_claude_prompt()
     await _recommend(model=model)
 
     assert model.prompts[0].system == (PROMPTS_DIR / "recommendation_v2.md").read_text()
+
+
+def test_recommendation_prompt_on_prem_is_the_local_model_prompt():
+    assert prompt_version_for("ollama") == "recommendation_local_v1"
+
+
+def test_recommendation_prompt_with_claude_is_the_evaluated_prompt():
+    assert prompt_version_for("foundry") == "recommendation_v2"
 
 
 async def test_recommendation_prompt_version_given_selects_its_system_prompt():

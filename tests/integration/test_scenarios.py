@@ -11,6 +11,7 @@ import pytest
 import pytest_asyncio
 
 from tests.integration.cases import FAST_RETRY, model
+from underwriting.agents.recommendation import PROMPT_VERSION
 from underwriting.graph import Dependencies, build_graph, open_checkpointer
 from underwriting.observability import Tracer
 from underwriting.policy import load_policy
@@ -181,6 +182,7 @@ async def scenario(request, tmp_path):
         model=model(*responses),
         records=records,
         tracer=Tracer(write=attempts.append),
+        recommendation_prompt=PROMPT_VERSION,
     )
     async with open_checkpointer(tmp_path / "checkpoints.sqlite") as checkpointer:
         graph = build_graph(retry_policy=FAST_RETRY, node_timeout_s=5, checkpointer=checkpointer)
