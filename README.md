@@ -41,6 +41,9 @@ as secrets and never printed.
 | `UNDERWRITING_MODEL` | `claude-opus-5` | The primary model's Foundry deployment name |
 | `UNDERWRITING_FALLBACK_MODEL` | `gpt-4o` | The OpenAI model used when the primary is unavailable |
 | `UNDERWRITING_USE_FALLBACK` | `true` | `false` builds Claude alone, with no OpenAI fallback or key |
+| `UNDERWRITING_PROVIDER` | `foundry` | `ollama` runs every call on a local Ollama model, with no fallback and no cloud keys |
+| `OLLAMA_BASE_URL` | `http://localhost:11434` | The Ollama server |
+| `OLLAMA_MODEL` | `gemma3:12b` | The local model, when the provider is `ollama` |
 | `UNDERWRITING_EFFORT` | `medium` | Claude's effort level: `low`, `medium`, `high`, `xhigh` or `max` |
 | `UNDERWRITING_MAX_OUTPUT_TOKENS` | `16000` | Output token cap per call |
 | `UNDERWRITING_REQUEST_TIMEOUT_S` | `45` | Timeout for one model request |
@@ -118,6 +121,23 @@ With Docker, `compose.yaml` runs the same commands with `.env` and `artifacts/` 
 ```bash
 docker compose run --rm app uv run underwriting run APP-001 APP-002 APP-003 APP-004
 ```
+
+### The recommendation agent on its own
+
+The deployment runs only the recommendation agent and the guardrail. Intake, enrichment and risk
+scoring run once locally, and `prepare` saves what the recommendation agent needs to
+`data/risk_scoring_outputs/{case_id}.json`:
+
+```bash
+uv run python -m underwriting.deploy prepare APP-001 APP-002   # locally, up to risk scoring
+uv run python -m underwriting.deploy recommend APP-002         # recommendation and guardrail
+UNDERWRITING_PROVIDER=ollama uv run python -m underwriting.deploy recommend APP-002   # on-prem
+```
+
+Both commands write JSON lines to stdout: each agent attempt, then one line per case with its
+outcome, each carrying the case ID and run ID. On-prem, the same input, agent and guardrail run
+against a local Ollama model and results are saved to `artifacts/results/`; nothing leaves the
+machine.
 
 ## Architecture
 
@@ -212,6 +232,11 @@ request. The live tests run only after a merge to main, with the model keys as r
 
 ## Limitations
 
+- **Small local models:** on-prem, the recommendation agent uses `recommendation_local_v1`, a
+  prompt with the same memo contract that lists the words the summary may not use and states when
+  `source_ids` must be empty. Small models still break the contract now and then (citing a claim
+  ID, or a reason the case doesn't have). Such a memo is retried, and a case whose three attempts
+  all fail escalates with `ESC_STAGE_FAILURE`; it never becomes a wrong decision.
 - **Synthetic scope:** one restaurant location per application, a structured JSON form only, no
   premium calculation, and rules loosely modelled on practice rather than any carrier's
   guidelines.

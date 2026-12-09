@@ -1,11 +1,17 @@
 import asyncio
 import json
+import re
 
 import pytest
 from dotenv import load_dotenv
 
 from tests.fakes import ScriptedAdapter, error_from
-from underwriting.agents.recommendation import recommendation_agent
+from underwriting.agents.recommendation import (
+    DECISION_WORDS,
+    LOCAL_PROMPT_VERSION,
+    PROMPTS_DIR,
+    recommendation_agent,
+)
 from underwriting.config import Settings
 from underwriting.errors import StructuredOutputError
 from underwriting.models import ModelAdapter, build_model_adapter
@@ -186,6 +192,7 @@ async def _recommend(
     *,
     intake_triggers: tuple[str, ...] = (),
     enrichment_triggers: tuple[str, ...] = (),
+    **options,
 ) -> ProposedRecommendation:
     return await recommendation_agent(
         _validated(*intake_triggers),
@@ -194,6 +201,7 @@ async def _recommend(
         policy=POLICY,
         model=model or _model(_memo(*APP_002_REASON_CODES)),
         record_usage=lambda _: None,
+        **options,
     )
 
 
@@ -677,6 +685,44 @@ async def test_recommendation_system_prompt_excludes_applicant_text():
     await _recommend(model=model)
 
     assert SUMMARY not in model.prompts[0].system
+
+
+async def test_recommendation_prompt_by_default_is_the_evaluated_claude_prompt():
+    model = _model(_memo())
+
+    await _recommend(model=model)
+
+    assert model.prompts[0].system == (PROMPTS_DIR / "recommendation_v2.md").read_text()
+
+
+async def test_recommendation_prompt_version_given_selects_its_system_prompt():
+    model = _model(_memo())
+
+    await _recommend(model=model, prompt_version=LOCAL_PROMPT_VERSION)
+
+    assert model.prompts[0].system == (PROMPTS_DIR / f"{LOCAL_PROMPT_VERSION}.md").read_text()
+
+
+def _banned_in_local_prompt() -> list[str]:
+    """The word forms the local-model prompt tells the model never to use in the summary."""
+    text = (PROMPTS_DIR / f"{LOCAL_PROMPT_VERSION}.md").read_text()
+    return re.search(r"any capitalization: (.*?)\. Code shows", text).group(1).split(", ")
+
+
+@pytest.mark.parametrize(
+    "decision, forms",
+    [
+        ("approve", ["approve", "approves", "approved", "approval"]),
+        ("refer", ["refer", "refers", "referred", "referral", "referring"]),
+        ("deny", ["deny", "denies", "denied", "denial"]),
+    ],
+    ids=["approve", "refer", "deny"],
+)
+def test_recommendation_local_prompt_lists_every_form_the_summary_check_rejects(decision, forms):
+    # The list the model reads and the check code applies must be the same words.
+    rejected = [w for w in forms if DECISION_WORDS[decision].fullmatch(w)]
+
+    assert set(rejected) <= set(_banned_in_local_prompt())
 
 
 # Live model: one call per case, shared by the tests below.

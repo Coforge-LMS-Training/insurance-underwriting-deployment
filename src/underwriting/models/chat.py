@@ -49,6 +49,13 @@ class ChatModelAdapter:
     # invalid output before its usage is read; given the class's strict JSON schema instead,
     # it returns the response for the checks below.
     schema_as_json: bool = False
+    # Where the response says why the model stopped; LangChain normalizes it for Anthropic
+    # and OpenAI, while Ollama reports its own field. "stop" means the answer is complete.
+    finish_reason_key: str = "normalized_finish_reason"
+    # Ollama compiles the schema into a grammar that must match a `pattern` in full, so the
+    # pattern \S ("contains a non-space character") would allow one character only. The
+    # schema it gets has no patterns; validating the answer below still enforces them.
+    drop_patterns: bool = False
 
     async def generate[T: BaseModel](
         self, schema: type[T], prompt: Prompt, *, record_usage: UsageSink
@@ -86,7 +93,7 @@ class ChatModelAdapter:
 
         # LangChain's parser repairs truncated JSON, so its "parsed" result isn't used: a
         # cut-off answer must fail and be retried, not pass with its missing parts dropped.
-        finish = raw.response_metadata.get("normalized_finish_reason")
+        finish = raw.response_metadata.get(self.finish_reason_key)
         if finish != "stop":
             raise StructuredOutputError(f"{self.model} did not finish its answer ({finish})")
         try:
@@ -97,6 +104,12 @@ class ChatModelAdapter:
             ) from error
 
     def _structured(self, schema: type[BaseModel]) -> Runnable:
+        if self.drop_patterns:
+            return self.chat_model.with_structured_output(
+                _without_patterns(schema.model_json_schema()),
+                method="json_schema",
+                include_raw=True,
+            )
         if self.schema_as_json:
             return self.chat_model.with_structured_output(
                 convert_to_json_schema(schema, strict=True),
@@ -122,3 +135,16 @@ class ChatModelAdapter:
             cache_read_tokens=details.get("cache_read") or 0,
             cache_creation_tokens=details.get("cache_creation") or 0,
         )
+
+
+def _without_patterns(node: Any) -> Any:
+    """A JSON schema with every string `pattern` constraint removed."""
+    if isinstance(node, dict):
+        return {
+            key: _without_patterns(value)
+            for key, value in node.items()
+            if not (key == "pattern" and isinstance(value, str))
+        }
+    if isinstance(node, list):
+        return [_without_patterns(item) for item in node]
+    return node

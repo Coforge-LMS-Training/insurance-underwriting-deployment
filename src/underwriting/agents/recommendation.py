@@ -18,7 +18,10 @@ from underwriting.schemas import (
 )
 
 PROMPT_VERSION = "recommendation_v2"
-PROMPT_PATH = Path(__file__).resolve().parents[1] / "prompts" / f"{PROMPT_VERSION}.md"
+# For small local models, which tend to name the decision in the summary: the same memo
+# contract, with the forbidden words listed and the summary framed as the risk factors.
+LOCAL_PROMPT_VERSION = "recommendation_local_v1"
+PROMPTS_DIR = Path(__file__).resolve().parents[1] / "prompts"
 # Word forms that name a decision ("Refer", "referred", "referral", ...). The memo summary
 # may use none of them, so the model's own wording doesn't state a decision of its own.
 DECISION_WORDS = {
@@ -36,6 +39,7 @@ async def recommendation_agent(
     policy: Policy,
     model: ModelAdapter,
     record_usage: UsageSink,
+    prompt_version: str = PROMPT_VERSION,
 ) -> ProposedRecommendation:
     """Apply decision precedence, list the reasons and requests, and have the model explain them.
 
@@ -66,7 +70,7 @@ async def recommendation_agent(
     requests = _requests(reason_codes, uncertainty, policy) if decision == "refer" else []
 
     prompt = Prompt(
-        system=PROMPT_PATH.read_text(encoding="utf-8"),
+        system=(PROMPTS_DIR / f"{prompt_version}.md").read_text(encoding="utf-8"),
         user=_user_prompt(validated, enrichment, assessment, decision, reason_codes, uncertainty),
     )
     memo = await model.generate(Memo, prompt, record_usage=record_usage)

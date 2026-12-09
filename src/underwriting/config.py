@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, m
 from underwriting.errors import MAX_ATTEMPTS, ConfigurationError
 
 Effort = Literal["low", "medium", "high", "xhigh", "max"]
+Provider = Literal["foundry", "ollama"]
 FaultMode = Literal["transient", "persistent"]
 
 
@@ -33,6 +34,10 @@ class Settings(BaseModel):
     # Off, only Claude is built and no OpenAI key is needed (the deployment and live CI).
     # On, a missing OpenAI key is a configuration error, not a quietly absent fallback.
     use_fallback: bool = True
+    # ollama runs every call on a local model, with no fallback and no cloud credentials.
+    provider: Provider = "foundry"
+    ollama_base_url: str = "http://localhost:11434"
+    ollama_model: str = "gemma3:12b"
     effort: Effort = "medium"
     max_output_tokens: int = Field(default=16_000, gt=0)
     request_timeout_s: float = Field(default=45.0, gt=0)
@@ -71,6 +76,9 @@ class Settings(BaseModel):
             "model": "UNDERWRITING_MODEL",
             "fallback_model": "UNDERWRITING_FALLBACK_MODEL",
             "use_fallback": "UNDERWRITING_USE_FALLBACK",
+            "provider": "UNDERWRITING_PROVIDER",
+            "ollama_base_url": "OLLAMA_BASE_URL",
+            "ollama_model": "OLLAMA_MODEL",
             "effort": "UNDERWRITING_EFFORT",
             "max_output_tokens": "UNDERWRITING_MAX_OUTPUT_TOKENS",
             "request_timeout_s": "UNDERWRITING_REQUEST_TIMEOUT_S",

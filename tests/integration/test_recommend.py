@@ -1,5 +1,6 @@
 """The recommendation on a prepared input: only recommendation and the guardrail run."""
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,7 @@ from tests.integration.cases import (
     model,
     run,
 )
+from underwriting.agents.recommendation import LOCAL_PROMPT_VERSION
 from underwriting.graph import build_recommendation_graph, open_checkpointer
 from underwriting.observability import AttemptRecord
 from underwriting.schemas import RecommendationInput
@@ -117,6 +119,26 @@ async def test_recommend_failing_recommendation_escalates_as_a_stage_failure(tmp
         "ESC_STAGE_FAILURE",
         "recommendation",
     )
+
+
+async def test_recommend_attempt_records_the_prompt_version_it_used(tmp_path):
+    attempts: list[AttemptRecord] = []
+    async with open_checkpointer(tmp_path / "checkpoints.sqlite") as checkpointer:
+        deps = replace(
+            dependencies(model(MEMO_OK), attempts=attempts),
+            recommendation_prompt=LOCAL_PROMPT_VERSION,
+        )
+
+        await run_recommendation(
+            await _prepared_input(),
+            graph=build_recommendation_graph(
+                retry_policy=FAST_RETRY, node_timeout_s=5, checkpointer=checkpointer
+            ),
+            deps=deps,
+            results_dir=tmp_path / "results",
+        )
+
+    assert [a.prompt_version for a in attempts] == [LOCAL_PROMPT_VERSION]
 
 
 # Inputs that are refused
