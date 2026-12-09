@@ -24,6 +24,7 @@ from tests.integration.cases import (
     model,
     process,
 )
+from underwriting.agents.recommendation import LOCAL_PROMPT_VERSION
 from underwriting.cli import langfuse_from_env, main, parse_args, render_run
 from underwriting.observability import AttemptRecord
 from underwriting.schemas import GuardrailFinding
@@ -205,6 +206,17 @@ def test_cli_run_of_an_incomplete_application_calls_no_model(workdir):
     main(["run", OFFLINE_CASE])
 
     assert [record["usage"] for record in _traced(workdir)] == [[]]
+
+
+def test_cli_run_on_ollama_gives_the_recommendation_agent_the_local_prompt(workdir, monkeypatch):
+    monkeypatch.setenv("UNDERWRITING_PROVIDER", "ollama")
+    monkeypatch.setenv("OLLAMA_MODEL", "qwen3.5:9b")
+    monkeypatch.setattr("underwriting.cli.build_model_adapter", lambda *_, **__: model(*FULL_RUN))
+
+    main(["run", "APP-002"])
+
+    traced = {record["stage"]: record["prompt_version"] for record in _traced(workdir)}
+    assert traced["recommendation"] == LOCAL_PROMPT_VERSION
 
 
 def test_cli_run_without_an_api_key_exits_with_status_1(workdir, monkeypatch):

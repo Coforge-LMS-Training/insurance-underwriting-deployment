@@ -82,8 +82,9 @@ class Dependencies:
     model: ModelAdapter
     records: RecordsProvider
     tracer: Tracer
-    # The system prompt the recommendation agent uses; the local-model one on-prem.
-    recommendation_prompt: str = recommendation.PROMPT_VERSION
+    # The system prompt the recommendation agent uses: `recommendation.prompt_version_for`.
+    # No default, so an entrypoint can't forget it and get the Claude prompt on-prem.
+    recommendation_prompt: str
 
 
 async def intake_node(state: CaseState, runtime: Runtime[Dependencies]) -> CaseUpdate:

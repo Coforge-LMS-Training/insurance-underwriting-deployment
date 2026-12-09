@@ -22,7 +22,7 @@ from typing import Any
 
 from dotenv import load_dotenv
 
-from underwriting.agents.recommendation import LOCAL_PROMPT_VERSION, PROMPT_VERSION
+from underwriting.agents.recommendation import prompt_version_for
 from underwriting.config import Settings
 from underwriting.errors import ConfigurationError
 from underwriting.graph import (
@@ -107,7 +107,7 @@ async def _run(command: str, case_ids: list[str], settings: Settings) -> int:
             model=model,
             records=records,
             tracer=tracer,
-            recommendation_prompt=recommendation_prompt(settings),
+            recommendation_prompt=prompt_version_for(settings.provider),
         )
 
     ARTIFACTS.mkdir(exist_ok=True)
@@ -140,11 +140,6 @@ async def _run(command: str, case_ids: list[str], settings: Settings) -> int:
             )
             _log("result", **result.model_dump(mode="json"))
     return 0
-
-
-def recommendation_prompt(settings: Settings) -> str:
-    """The local-model prompt on-prem; Claude keeps the prompt it was evaluated with."""
-    return LOCAL_PROMPT_VERSION if settings.provider == "ollama" else PROMPT_VERSION
 
 
 def _log_attempt(record: AttemptRecord) -> None:

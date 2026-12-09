@@ -4,6 +4,7 @@ import json
 import re
 from pathlib import Path
 
+from underwriting.config import Provider
 from underwriting.errors import StructuredOutputError
 from underwriting.models import ModelAdapter, Prompt, UsageSink
 from underwriting.policy import Policy
@@ -22,6 +23,13 @@ PROMPT_VERSION = "recommendation_v2"
 # contract, with the forbidden words listed and the summary framed as the risk factors.
 LOCAL_PROMPT_VERSION = "recommendation_local_v1"
 PROMPTS_DIR = Path(__file__).resolve().parents[1] / "prompts"
+
+
+def prompt_version_for(provider: Provider) -> str:
+    """The local-model prompt on-prem; Claude keeps the prompt it was evaluated with."""
+    return LOCAL_PROMPT_VERSION if provider == "ollama" else PROMPT_VERSION
+
+
 # Word forms that name a decision ("Refer", "referred", "referral", ...). The memo summary
 # may use none of them, so the model's own wording doesn't state a decision of its own.
 DECISION_WORDS = {
