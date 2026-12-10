@@ -9,6 +9,3 @@ Each one replaces the dashed placeholder box in the PDF.
 06-dynamodb-items.png            DynamoDB: the decisions table after the run.
 07-security-group.png            Security group: no inbound rules, one outbound rule (TCP 443).
 08-subnet-routes.png             VPC resource map: subnets, route tables, NAT gateway and internet gateway.
-09-ollama-setup.png              Ollama installed and serving gemma4:26b locally.
-10-ollama-code.png               The modified agent code calling the local model.
-11-onprem-run.png                The on-prem run of APP-002 against gemma4:26b.

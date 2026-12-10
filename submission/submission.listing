@@ -1,3 +1,6 @@
-# the ollama provider builds no cloud client: no Foundry, no Bedrock, no fallback
-UNDERWRITING_PROVIDER=ollama OLLAMA_MODEL=gemma4:26b \
-  uv run python -m underwriting.deploy recommend APP-002
+$ aws ec2 describe-security-groups --group-ids sg-03d81bce8091451b0      # trimmed
+{ "GroupName": "cohort2-team_sarthak-underwriting-sg",
+  "Description": "Recommendation Agent task: no inbound, HTTPS egress only.",
+  "IpPermissions": [],
+  "IpPermissionsEgress": [ { "IpProtocol": "tcp", "FromPort": 443, "ToPort": 443,
+                             "IpRanges": [ { "CidrIp": "0.0.0.0/0" } ] } ] }

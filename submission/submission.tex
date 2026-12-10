@@ -66,20 +66,12 @@
 \lstdefinestyle{term}{basicstyle=\ttfamily\scriptsize,breaklines=true,columns=fullflexible,
   keepspaces=true,showstringspaces=false,breakatwhitespace=false,upquote=true,
   postbreak=\mbox{\textcolor{muted}{$\hookrightarrow$}\space}}
-\lstdefinestyle{py}{style=term,language=Python,keywordstyle=\color{accent}\bfseries,
-  commentstyle=\color{muted}\itshape,stringstyle=\color{okgreen}}
 \newtcblisting{term}{listing only,breakable,colback=codebg,colframe=rule,boxrule=0.4pt,arc=1.5pt,
   left=3pt,right=3pt,top=1pt,bottom=1pt,listing options={style=term}}
-\newtcblisting{pycode}{listing only,breakable,colback=codebg,colframe=rule,boxrule=0.4pt,arc=1.5pt,
-  left=3pt,right=3pt,top=1pt,bottom=1pt,listing options={style=py}}
 
 % ---------- boxes ----------
 \newtcolorbox{keybox}[1][]{colback=accent!4,colframe=accent!60,boxrule=0.5pt,arc=2pt,
   left=6pt,right=6pt,top=4pt,bottom=4pt,fonttitle=\bfseries\small,#1}
-\newtcolorbox{fillbox}[1][]{colback=todo!4,colframe=todo!70,boxrule=0.6pt,arc=2pt,
-  left=6pt,right=6pt,top=4pt,bottom=4pt,fonttitle=\bfseries\small,
-  title={To fill in after the on-prem run},#1}
-\newcommand{\tofill}[1]{\textcolor{todo}{\textbf{[to fill\if\relax\detokenize{#1}\relax\else: #1\fi]}}}
 
 % Screenshot slot: shows the image if screenshots/<file> exists, otherwise a dashed box
 % saying exactly what to capture.  #1 file, #2 caption, #3 what to capture.
@@ -124,14 +116,10 @@ checks every claim in the memo before the decision is recorded.\\
 0.5 GB) in a \emph{private} subnet under the dedicated role \code{cohort2-team_sarthak-underwriting-task-role}.
 Model: Claude Opus 5 in Microsoft Foundry, with GPT-6.2 Sol on Amazon Bedrock as fallback.
 Guardrail: Lambda writing to DynamoDB.\\
-\textbf{Simulated on-prem} & Same code with \code{UNDERWRITING_PROVIDER=ollama}: \code{gemma4:26b} served by
-Ollama 0.40.0 on \code{localhost:11434} (Apple M5 laptop). No cloud keys, no fallback; guardrail
-runs in process; results are local files.\\
-\textbf{Shared test input} & \textbf{APP-002}, Ember \& Oak Trattoria (wood-fired pizza, 22\% alcohol
+\textbf{Test input} & \textbf{APP-002}, Ember \& Oak Trattoria (wood-fired pizza, 22\% alcohol
 sales, 1 prior claim, score 55).\\
 \textbf{AWS result} & \textcolor{okgreen}{\textbf{refer}}, score 55, five reason codes, first attempt,
 guardrail findings: none. Task exited 0; all six prepared cases decided.\\
-\textbf{On-prem result} & \tofill{decision, attempts and memo quality for APP-002 (Section 6)}\\
 \end{tabularx}
 \end{keybox}
 
@@ -145,14 +133,12 @@ nowhere in this document, the image, the task definition or the logs.\par}
 
 \vspace{10pt}
 {\small
-\textbf{Contents (in the order the deliverable asks for)}\par
+\textbf{Contents}\par
 \begin{enumerate}[leftmargin=1.4em,itemsep=0pt]
 \item IAM role and its attached policy, with scoped permissions \dotfill\ \pageref{sec:iam}
 \item Building, pushing and deploying the container to ECS Fargate under that role \dotfill\ \pageref{sec:build}
 \item AWS deployment running and producing correct output \dotfill\ \pageref{sec:awsrun}
 \item Networking configuration: subnet and security group rules \dotfill\ \pageref{sec:net}
-\item Ollama setup and the agent code that calls it \dotfill\ \pageref{sec:ollama}
-\item Simulated on-prem deployment on the same test input \dotfill\ \pageref{sec:onprem}
 \item Deployment, networking and access-control documentation \dotfill\ \pageref{sec:doc}
 \item Cost, complexity and output-quality comparison, and recommendation \dotfill\ \pageref{sec:compare}
 \end{enumerate}}
@@ -671,182 +657,6 @@ console's network defaults: both subnets, the VPC default security group and a p
 and those defaults should not be used for this task.}
 
 % =====================================================================
-\section{Ollama setup and the agent code that calls it}\label{sec:ollama}
-
-\subsection{Ollama on the laptop}
-\begin{term}
-$ ollama --version
-client version is 0.40.0
-
-$ ollama list
-NAME          ID              SIZE     MODIFIED
-gemma4:26b    48eb98ec778c    16 GB    2 months ago
-
-$ curl -s http://localhost:11434/api/tags
-{"models":[{"name":"gemma4:26b","size":16146867483,"details":{"runner":"mlx"},
-            "capabilities":["completion","vision","tools","thinking"]}]}
-
-# server log at start-up: Apple M5, Metal, 17.8 GiB unified memory available for the model
-inference compute ... library=Metal name=MTL0 description="Apple M5" type=iGPU total="17.8 GiB" available="17.8 GiB"
-\end{term}
-
-\code{gemma4:26b} is an open-weight model run with the MLX runner on Apple silicon. At 16 GB it fits in the 17.8 GiB of
-unified memory with little headroom; the repository's default \code{OLLAMA_MODEL} is the smaller \code{gemma3:12b}, so the
-run sets \code{OLLAMA_MODEL=gemma4:26b} to use the model that is installed.
-
-\shot{09-ollama-setup.png}{Ollama installed and serving gemma4:26b locally.}
-{Terminal showing \code{ollama --version}, \code{ollama list} and \code{curl -s http://localhost:11434/api/tags}.}
-
-\subsection{What changed in the agent}
-The agent and its prompt contract are unchanged; only the model behind the \code{ModelAdapter} interface changes, chosen by one
-environment variable. Four pieces make that work.
-
-\textbf{1. Configuration} (\code{src/underwriting/config.py}): the provider switch and the local server, read from
-\code{UNDERWRITING_PROVIDER}, \code{OLLAMA_BASE_URL} and \code{OLLAMA_MODEL}.
-\begin{pycode}
-Provider = Literal["foundry", "ollama"]
-...
-    # ollama runs every call on a local model, with no fallback and no cloud credentials.
-    provider: Provider = "foundry"
-    ollama_base_url: str = "http://localhost:11434"
-    ollama_model: str = "gemma3:12b"
-...
-            "provider": "UNDERWRITING_PROVIDER",
-            "ollama_base_url": "OLLAMA_BASE_URL",
-            "ollama_model": "OLLAMA_MODEL",
-\end{pycode}
-
-\textbf{2. Model selection} (\code{src/underwriting/models/factory.py}): on-prem means the local model alone. There is no
-cloud fallback, because falling back to a cloud model would send the data out of the boundary.
-\begin{pycode}
-    adapter: ModelAdapter
-    if settings.provider == "ollama":
-        # On-prem: nothing leaves the machine, so there is no cloud fallback.
-        adapter = build_ollama_adapter(settings, callbacks=callbacks)
-    elif settings.use_fallback:
-        primary = build_foundry_adapter(settings, http_client=http_client, callbacks=callbacks)
-        if settings.fallback_provider == "bedrock":
-            fallback = build_bedrock_adapter(settings, client=bedrock_client, callbacks=callbacks)
-        else:
-            fallback = build_openai_adapter(
-                settings, http_client=openai_http_client, callbacks=callbacks
-            )
-        adapter = FallbackAdapter(primary, fallback)
-    else:
-        adapter = build_foundry_adapter(settings, http_client=http_client, callbacks=callbacks)
-\end{pycode}
-
-\textbf{3. The Ollama adapter} (\code{src/underwriting/models/ollama.py}): the only module that talks to Ollama.
-\begin{pycode}
-# The Ollama client is built on httpx: a timeout or refused connection is a TransportError.
-# The server answers every other failure (an unknown model, an invalid request) with
-# ResponseError, which retrying won't fix.
-OLLAMA_ERRORS = ProviderErrors(
-    no_response=httpx.TransportError,
-    unavailable=(),
-    rejected=ollama.ResponseError,
-)
-
-
-def build_ollama_adapter(
-    settings: Settings,
-    *,
-    transport: httpx.AsyncBaseTransport | None = None,
-    callbacks: list[BaseCallbackHandler] | None = None,
-) -> ChatModelAdapter:
-    """The local model. `transport` lets tests fake the Ollama server; `callbacks` see each
-    model call."""
-    async_client: dict[str, Any] = {"transport": transport} if transport else {}
-    chat_model = ChatOllama(
-        model=settings.ollama_model,
-        base_url=settings.ollama_base_url,
-        num_predict=settings.max_output_tokens,
-        client_kwargs={"timeout": settings.request_timeout_s},
-        async_client_kwargs=async_client,
-        # Thinking is off: the answer must be the JSON object alone, and a long chain of
-        # thought on a laptop would outlast the request timeout.
-        reasoning=False,
-        callbacks=callbacks,
-    )
-    return ChatModelAdapter(
-        chat_model,
-        settings.ollama_model,
-        OLLAMA_ERRORS,
-        finish_reason_key="done_reason",
-        drop_patterns=True,
-    )
-\end{pycode}
-
-\textbf{4. A prompt tuned for small models} (\code{src/underwriting/agents/recommendation.py}): on-prem the agent uses
-\code{recommendation_local_v1}, the same memo contract with every forbidden decision word listed and an explicit rule for
-when \code{source_ids} must be empty, which small models otherwise get wrong. The code-side checks are identical.
-\begin{pycode}
-PROMPT_VERSION = "recommendation_v3"
-# For small local models, which tend to name the decision in the summary: the same memo
-# contract, with the forbidden words listed and the summary framed as the risk factors.
-LOCAL_PROMPT_VERSION = "recommendation_local_v1"
-...
-def prompt_version_for(provider: Provider) -> str:
-    """The local-model prompt on-prem; the Claude prompt for every hosted provider."""
-    return LOCAL_PROMPT_VERSION if provider == "ollama" else PROMPT_VERSION
-\end{pycode}
-
-\shot{10-ollama-code.png}{The modified agent code calling the local model.}
-{Editor showing \code{src/underwriting/models/ollama.py} (the \code{ChatOllama} call with \code{base_url}) and the
-\code{provider == "ollama"} branch in \code{src/underwriting/models/factory.py}.}
-
-% =====================================================================
-\section{Simulated on-prem deployment on the same test input}\label{sec:onprem}
-
-The on-prem run uses the same prepared input for APP-002 (\code{data/risk_scoring_outputs/APP-002.json}), the same
-recommendation agent and the same guardrail checks, run in process instead of in Lambda. Results are written to
-\code{artifacts/results/} on the laptop.
-
-\begin{term}
-# the ollama provider builds no cloud client: no Foundry, no Bedrock, no fallback
-UNDERWRITING_PROVIDER=ollama OLLAMA_MODEL=gemma4:26b \
-  uv run python -m underwriting.deploy recommend APP-002
-\end{term}
-
-\shot{11-onprem-run.png}{The on-prem run of APP-002 against gemma4:26b.}
-{Terminal showing the command above and its two JSON lines: the \code{attempt} line (with \code{"model": "gemma4:26b"} in
-\code{usage} and \code{"prompt_version": "recommendation_local_v1"}) and the \code{result} line with the decision and memo.}
-
-\begin{fillbox}
-\small Fill these in from the run's output; do not copy the AWS values.\par
-\begin{tabularx}{\linewidth}{@{}L{4.2cm}Y@{}}
-Decision / status & \tofill{e.g. refer / decided}\\
-Attempts used (of 3) & \tofill{}\\
-Model call time & \tofill{duration\_ms of the attempt}\\
-Tokens in / out & \tofill{from usage}\\
-Guardrail findings & \tofill{}\\
-Memo summary & \tofill{paste}\\
-\end{tabularx}
-\end{fillbox}
-
-\subsection{Side-by-side on APP-002}
-\begin{table}[H]\small\centering
-\begin{tabularx}{\linewidth}{@{}L{3.3cm}L{5.4cm}Y@{}}
-\toprule
- & \textbf{AWS (Claude Opus 5 in Foundry)} & \textbf{On-prem (gemma4:26b in Ollama)}\\
-\midrule
-Decision & refer (computed by code from score 55) & \tofill{}\\
-Reason codes & PRIOR\_LOSSES, HOOD\_MAINTENANCE, SOLID\_FUEL\_COOKING, LIQUOR\_SHARE, PROPERTY\_PROTECTION & \tofill{}\\
-Attempts & 1 & \tofill{}\\
-Model call & 5.5 s (5.1 s in revision 4) & \tofill{}\\
-Memo quality & Five points, each with the correct rule and points; no forbidden words; guardrail findings none & \tofill{}\\
-Prompt & \code{recommendation_v3} & \code{recommendation_local_v1}\\
-\bottomrule
-\end{tabularx}
-\caption{The same test input through both deployments.}
-\end{table}
-
-Code, not the model, computes the decision, headline, reason codes and information requests from the risk score, so a
-decided APP-002 is \emph{refer} with the same five codes on either deployment. What can differ is the memo: wording, whether every point cites the right rule, and
-how many attempts it takes to pass the guardrail. A memo that fails the checks is retried; a case whose three attempts all fail
-escalates with \code{ESC_STAGE_FAILURE}. A weaker model can therefore cost time or a human review, but never a wrong decision.
-
-% =====================================================================
 \section{Deployment, networking and access-control documentation}\label{sec:doc}
 
 \subsection{IAM: who can do what}
@@ -877,12 +687,12 @@ the reasoning for each choice.
 \toprule
 \textbf{Concern} & \textbf{AWS deployment} & \textbf{Simulated on-prem}\\
 \midrule
-Model & Claude Opus 5 in Microsoft Foundry (Azure); GPT-6.2 Sol on Bedrock as fallback & \code{gemma4:26b} on Ollama at
-\code{localhost:11434}; no fallback\\
+Model & Claude Opus 5 in Microsoft Foundry (Azure); GPT-6.2 Sol on Bedrock as fallback & An open-weight model on Ollama at
+\code{localhost:11434} (\code{OLLAMA_MODEL}); no fallback\\
 Data path & Application data leaves AWS for Azure on every call (and for Bedrock US regions on fallback) & Data never leaves
 the machine; loopback only\\
 Compute & ECS Fargate one-shot task, ARM64, 0.25 vCPU / 0.5 GB; model compute is the provider's & Local Python process; the
-model runs on the laptop's Apple M5 GPU (16 GB of weights)\\
+model runs on the local machine's GPU\\
 Credentials & Foundry key from Secrets Manager; STS credentials for the task role & None needed\\
 Access control & IAM roles and resource policies & Operating-system users and file permissions\\
 Guardrail & Remote Lambda under its own role & Same checks in process\\
@@ -897,7 +707,7 @@ Prompt & \code{recommendation_v3} & \code{recommendation_local_v1} (same contrac
 \end{table}
 
 \subsubsection{What would break in a real air-gapped environment}
-Our laptop is not air-gapped, so these were simulated, not solved. Following this week's reading on private hosting, each
+The simulated environment is a laptop, not an air gap, so these were simulated, not solved. Following this week's reading on private hosting, each
 item below works in the AWS deployment only because of internet or cloud access:
 \begin{itemize}
 \item \textbf{Hosted model APIs.} Foundry and Bedrock are unreachable. That is why the on-prem path has no fallback at all:
@@ -960,9 +770,9 @@ air gap, offline mirrors for packages, images and weights add the most work.
 
 \subsection{Output quality}
 On AWS, Claude Opus 5 decided all six cases on the first attempt, with memos that cited the correct rules and points and
-passed the guardrail with no findings. On-prem: \tofill{attempts, memo accuracy and latency for APP-002, and any contract
-violations the checks caught}. Decided cases get identical decisions by construction, because code computes them; the difference shows up
-in memo accuracy, retries, escalations and latency. The repository's limitations section records that small local models occasionally
+passed the guardrail with no findings. A smaller on-prem model cannot change a decided case's outcome, because code computes
+the decision, headline, reason codes and information requests; the difference shows up in memo accuracy, retries,
+escalations and latency. The repository's limitations section records that small local models occasionally
 cite a claim ID or a reason the case does not have; such memos are retried and, after three failures, escalated rather than
 recorded.
 
@@ -1004,7 +814,6 @@ VPC / subnets & \code{vpc-0822e5d1b4eee03c6}; private \code{subnet-0af82a20953b8
 Security group & \code{sg-03d81bce8091451b0}\\
 NAT / IGW & \code{nat-11bf6f362587ae6ab} (regional); \code{igw-0d914d4c7190f2b12}\\
 Fallback model & \code{us.openai.gpt-6.2-sol} (inference profile) \textrightarrow{} \code{openai.gpt-6.2-sol}\\
-Local model & Ollama 0.40.0, \code{gemma4:26b} (16 GB, MLX runner)\\
 \bottomrule
 \end{tabularx}
 \end{table}
