@@ -188,6 +188,24 @@ async def test_ecs_runner_valid_case_logs_attempt_then_confirmed_result_to_stdou
     assert [line["event"] for line in _stdout_lines(capsys)] == ["attempt", "result"]
 
 
+async def test_ecs_runner_valid_case_logs_no_trace_id(tmp_path, capsys):
+    guardrail_client = LambdaGuardrailClient(
+        "underwriting-guardrail", invoker=_in_process_lambda_invoker(_FakeDynamoStore())
+    )
+
+    await run_cases(
+        ["APP-002"],
+        Settings.from_env(FOUNDRY_ONLY_ENV),
+        guardrail_check=guardrail_client,
+        model_factory=lambda _: model(MEMO_OK),
+        inputs_dir=_copy_app_002(tmp_path),
+        artifacts_dir=tmp_path / "artifacts",
+        retry_policy=FAST_RETRY,
+    )
+
+    assert all("trace_id" not in line for line in _stdout_lines(capsys))
+
+
 async def test_ecs_runner_lambda_failure_fails_closed_with_guardrail_invocation_error(tmp_path):
     inputs_dir = _copy_app_002(tmp_path)
     guardrail_client = LambdaGuardrailClient(
