@@ -49,7 +49,10 @@ def _in_process_lambda_invoker(store: _FakeDynamoStore) -> Any:
 
     def invoke(function_name: str, payload: bytes) -> dict[str, Any]:
         event = json.loads(payload.decode("utf-8"))
-        response = process_guardrail_event(event, policy=POLICY, store=store)
+        # The real Lambda logs to its own log group, not the ECS task's stdout.
+        response = process_guardrail_event(
+            event, policy=POLICY, store=store, log=lambda *_, **__: None
+        )
         return {"StatusCode": 200, "PayloadBytes": json.dumps(response).encode("utf-8")}
 
     return invoke
