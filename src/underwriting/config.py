@@ -13,6 +13,7 @@ from underwriting.errors import MAX_ATTEMPTS, ConfigurationError
 
 Effort = Literal["low", "medium", "high", "xhigh", "max"]
 Provider = Literal["foundry", "ollama"]
+FallbackProvider = Literal["bedrock", "openai"]
 FaultMode = Literal["transient", "persistent"]
 
 
@@ -28,12 +29,18 @@ class Settings(BaseModel):
     openai_api_key: SecretStr | None = None
     # On Microsoft Foundry the `model` parameter is the deployment name.
     model: str = "claude-opus-5"
-    # The OpenAI model used only when the primary is unavailable. OpenAI shuts gpt-4o down
-    # in its API on 14 Jan 2027; UNDERWRITING_FALLBACK_MODEL names its replacement.
-    fallback_model: str = "gpt-4o"
-    # Off, only Claude is built and no OpenAI key is needed (the deployment and live CI).
-    # On, a missing OpenAI key is a configuration error, not a quietly absent fallback.
+    # Off, only Claude is built and the fallback's credentials aren't needed (live CI). On,
+    # missing credentials are a configuration error, not a quietly absent fallback.
     use_fallback: bool = True
+    # Who answers when the primary is unavailable.
+    fallback_provider: FallbackProvider = "bedrock"
+    # A GPT model on Amazon Bedrock, named by its inference profile: "us." keeps requests in
+    # US regions.
+    bedrock_model: str = "us.openai.gpt-6.2-sol"
+    aws_region: str = "us-east-1"
+    # The OpenAI model, with the openai fallback. OpenAI shuts gpt-4o down in its API on
+    # 14 Jan 2027; UNDERWRITING_FALLBACK_MODEL names its replacement.
+    fallback_model: str = "gpt-4o"
     # ollama runs every call on a local model, with no fallback and no cloud credentials.
     provider: Provider = "foundry"
     ollama_base_url: str = "http://localhost:11434"
@@ -74,8 +81,11 @@ class Settings(BaseModel):
             "foundry_base_url": "ANTHROPIC_FOUNDRY_BASE_URL",
             "openai_api_key": "OPENAI_API_KEY",
             "model": "UNDERWRITING_MODEL",
-            "fallback_model": "UNDERWRITING_FALLBACK_MODEL",
             "use_fallback": "UNDERWRITING_USE_FALLBACK",
+            "fallback_provider": "UNDERWRITING_FALLBACK_PROVIDER",
+            "bedrock_model": "BEDROCK_MODEL",
+            "aws_region": "AWS_REGION",
+            "fallback_model": "UNDERWRITING_FALLBACK_MODEL",
             "provider": "UNDERWRITING_PROVIDER",
             "ollama_base_url": "OLLAMA_BASE_URL",
             "ollama_model": "OLLAMA_MODEL",

@@ -25,7 +25,8 @@ cp .env.example .env    # then fill in the keys below
 ```
 
 The offline tests and smoke checks need no credentials. Running cases needs a Claude deployment
-in Microsoft Foundry and an OpenAI API key.
+in Microsoft Foundry, and AWS credentials that may call the fallback model on Amazon Bedrock
+(`aws sso login`, with `AWS_PROFILE` set).
 
 ## Configuration
 
@@ -37,10 +38,13 @@ as secrets and never printed.
 | `ANTHROPIC_FOUNDRY_API_KEY` | (required) | Key for the Foundry resource |
 | `ANTHROPIC_FOUNDRY_RESOURCE` | | Foundry resource name, e.g. `my-resource`; set this or the base URL, not both |
 | `ANTHROPIC_FOUNDRY_BASE_URL` | | Full Foundry endpoint, in place of the resource name |
-| `OPENAI_API_KEY` | (required while the fallback is on) | Key for the OpenAI fallback model |
 | `UNDERWRITING_MODEL` | `claude-opus-5` | The primary model's Foundry deployment name |
-| `UNDERWRITING_FALLBACK_MODEL` | `gpt-4o` | The OpenAI model used when the primary is unavailable |
-| `UNDERWRITING_USE_FALLBACK` | `true` | `false` builds Claude alone, with no OpenAI fallback or key |
+| `UNDERWRITING_USE_FALLBACK` | `true` | `false` builds Claude alone, with no fallback or its credentials |
+| `UNDERWRITING_FALLBACK_PROVIDER` | `bedrock` | Who answers when the primary is unavailable: `bedrock` or `openai` |
+| `BEDROCK_MODEL` | `us.openai.gpt-6.2-sol` | The GPT model on Amazon Bedrock, named by its inference profile |
+| `AWS_REGION` | `us-east-1` | The Bedrock region. Credentials come from the standard AWS chain: the task role on ECS, a profile or login locally |
+| `OPENAI_API_KEY` | (required with the `openai` fallback) | Key for the OpenAI API |
+| `UNDERWRITING_FALLBACK_MODEL` | `gpt-4o` | The OpenAI model, with the `openai` fallback |
 | `UNDERWRITING_PROVIDER` | `foundry` | `ollama` runs every call on a local Ollama model, with no fallback and no cloud keys |
 | `OLLAMA_BASE_URL` | `http://localhost:11434` | The Ollama server |
 | `OLLAMA_MODEL` | `gemma3:12b` | The local model, when the provider is `ollama` |
@@ -174,8 +178,8 @@ flowchart TD
   failed check turns the decision into a referral that lists each failed check.
 - **Models:** agents see only a `ModelAdapter` interface. The primary is Claude Opus 5 in
   Microsoft Foundry. When it is unavailable (timeout, connection error, rate limit or server
-  error), the call goes to OpenAI gpt-4o, a different provider, so the fallback still answers
-  during a Foundry outage. Invalid output and rejected requests are never sent to the fallback.
+  error), the call goes to GPT-6.2 Sol on Amazon Bedrock, a different cloud, so the fallback
+  still answers during a Foundry outage; OpenAI's own API can be selected instead. Invalid output and rejected requests are never sent to the fallback.
 - **Resilience:** each agent attempt has a node timeout and up to three attempts with backoff;
   only operational failures are retried. When retries run out, the case is escalated with
   `ESC_STAGE_FAILURE`. Configuration and programming errors are not retried or escalated: they
@@ -190,7 +194,7 @@ flowchart TD
 src/underwriting/
 ├── agents/         intake, enrichment, risk scoring, recommendation
 ├── prompts/        versioned prompt files; each attempt records its prompt version
-├── models/         the model interface, Foundry and OpenAI adapters, fallback, fault injection
+├── models/         the model interface, Foundry, Bedrock, OpenAI and Ollama adapters, fallback, fault injection
 ├── graph.py        the LangGraph workflow, node wrappers, routing and error handler
 ├── service.py      process_application and resume_run: run identity, results, recovery
 ├── guardrail.py    deterministic checks of the proposed recommendation
@@ -246,9 +250,12 @@ request. The live tests run only after a merge to main, with the model keys as r
   holds the checkpoints, so concurrent workers would need shared storage.
 - **Small sample:** cost and latency come from one live run of each of three cases, which
   doesn't establish production percentiles.
-- **Model lifecycle:** OpenAI shuts gpt-4o down in its API on 14 January 2027. Set
-  `UNDERWRITING_FALLBACK_MODEL` to its replacement, and add that model's price to
-  `scripts/cost_report.py`, before then.
+- **The Bedrock fallback must be a GPT model:** the adapter sets a GPT-only option that makes the
+  model follow the output schema. Changing `BEDROCK_MODEL` also needs that model's price in
+  `scripts/cost_report.py`.
+- **Model lifecycle:** OpenAI shuts gpt-4o down in its API on 14 January 2027. To keep using the
+  `openai` fallback, set `UNDERWRITING_FALLBACK_MODEL` to its replacement, and add that model's
+  price to `scripts/cost_report.py`, before then.
 - **Prompt caching is disabled** for Claude, so the repeated instructions and policy are paid for
   on every call.
 

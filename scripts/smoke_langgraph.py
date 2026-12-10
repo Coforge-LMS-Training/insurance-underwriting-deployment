@@ -2,7 +2,7 @@
 
 Offline checks build tiny throwaway graphs and a fake Foundry endpoint; they need no
 credentials. `--live` adds one small structured call through the model adapter (sending its
-trace to Langfuse when keys are set) and one direct call to the OpenAI fallback model.
+trace to Langfuse when keys are set) and one direct call to the fallback model.
 
     uv run python scripts/smoke_langgraph.py           # offline checks
     uv run python scripts/smoke_langgraph.py --live    # plus the live call
@@ -22,7 +22,9 @@ from operator import add
 from pathlib import Path
 from typing import Annotated, TypedDict
 
+import boto3
 import httpx2
+from botocore.stub import Stubber
 from dotenv import load_dotenv
 from langchain_core.runnables import RunnableLambda
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
@@ -45,14 +47,20 @@ from underwriting.errors import (
     is_retryable,
 )
 from underwriting.models import ModelUsage, Prompt, build_model_adapter
+from underwriting.models.bedrock import build_bedrock_adapter
 from underwriting.models.foundry import build_foundry_adapter
 from underwriting.models.openai import build_openai_adapter
 
 FAST_RETRY = build_retry_policy(initial_interval=0.01)
-# USD per million tokens (input, output); platform.claude.com pricing, checked 2026-12-02, and
-# openai.com API pricing, checked 2026-12-04. Keyed by model ID: this assumes the Foundry
-# deployment is named after its model, the Foundry default.
-PRICE_PER_MTOK = {"claude-opus-5": (5.00, 25.00), "gpt-4o": (2.50, 10.00)}
+# USD per million tokens (input, output); platform.claude.com pricing, checked 2026-12-02,
+# openai.com API pricing, checked 2026-12-04, and the AWS Price List for Bedrock, checked
+# 2026-12-10. Keyed by model ID: this assumes the Foundry deployment is named after its model,
+# the Foundry default.
+PRICE_PER_MTOK = {
+    "claude-opus-5": (5.00, 25.00),
+    "us.openai.gpt-6.2-sol": (2.20, 11.00),
+    "gpt-4o": (2.50, 10.00),
+}
 PROMPT = Prompt(system="Answer arithmetic questions.", user="What is 2 + 2?")
 
 
@@ -306,7 +314,6 @@ def fake_settings() -> Settings:
     return Settings(
         foundry_api_key="smoke-test-key",
         foundry_resource="smoke-test",
-        openai_api_key="smoke-test-openai-key",
     )
 
 
@@ -391,33 +398,12 @@ async def check_provider_errors() -> str:
     return "; ".join(lines)
 
 
-def fake_openai_response(text: str) -> dict:
+def fake_converse_response(text: str) -> dict:
     return {
-        "id": "resp_smoke",
-        "object": "response",
-        "created_at": 0,
-        "status": "completed",
-        "incomplete_details": None,
-        "model": "gpt-4o",
-        "output": [
-            {
-                "type": "message",
-                "id": "msg_smoke",
-                "status": "completed",
-                "role": "assistant",
-                "content": [{"type": "output_text", "text": text, "annotations": []}],
-            }
-        ],
-        "usage": {
-            "input_tokens": 21,
-            "input_tokens_details": {"cached_tokens": 0},
-            "output_tokens": 9,
-            "output_tokens_details": {"reasoning_tokens": 0},
-            "total_tokens": 30,
-        },
-        "parallel_tool_calls": True,
-        "tool_choice": "auto",
-        "tools": [],
+        "output": {"message": {"role": "assistant", "content": [{"text": text}]}},
+        "stopReason": "end_turn",
+        "usage": {"inputTokens": 21, "outputTokens": 9, "totalTokens": 30},
+        "metrics": {"latencyMs": 1},
     }
 
 
@@ -428,24 +414,31 @@ async def check_fallback() -> str:
         models.append(json.loads(request.content)["model"])
         return httpx2.Response(529, json={"type": "error", "error": {"type": "overloaded"}})
 
-    def openai(request: httpx2.Request) -> httpx2.Response:
-        models.append(json.loads(request.content)["model"])
-        return httpx2.Response(200, json=fake_openai_response('{"answer": 4}'))
-
+    settings = fake_settings()
+    bedrock = boto3.client(
+        "bedrock-runtime",
+        region_name=settings.aws_region,
+        aws_access_key_id="smoke-test",
+        aws_secret_access_key="smoke-test",
+    )
     adapter = build_model_adapter(
-        fake_settings(),
+        settings,
         http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(foundry)),
-        openai_http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(openai)),
+        bedrock_client=bedrock,
     )
     usage: list[ModelUsage] = []
-    answer = await adapter.generate(Answer, PROMPT, record_usage=usage.append)
+    # The stubber answers instead of the network, and checks the request against the API.
+    with Stubber(bedrock) as stubber:
+        stubber.add_response("converse", fake_converse_response('{"answer": 4}'))
+        answer = await adapter.generate(Answer, PROMPT, record_usage=usage.append)
+        stubber.assert_no_pending_responses()
     assert answer.answer == 4
-    assert models == ["claude-opus-5", "gpt-4o"], f"calls {models}"
+    assert models == ["claude-opus-5"], f"Foundry calls {models}"
     assert [(u.model, u.outcome) for u in usage] == [
         ("claude-opus-5", "error_response"),
-        ("gpt-4o", "response"),
+        (settings.bedrock_model, "response"),
     ], f"usage {usage}"
-    return "Foundry 529 → OpenAI gpt-4o answered; both calls recorded under their own model"
+    return "Foundry 529 → Bedrock GPT answered; both calls recorded under their own model"
 
 
 # --- live checks ------------------------------------------------------------------------
@@ -510,16 +503,20 @@ async def check_live_call() -> list[Result]:
 
 
 async def check_live_fallback() -> Result:
-    """Call the fallback model directly, so a wrong key or name shows up now, not in an outage."""
+    """Call the fallback model directly, so a missing permission or a wrong name shows up
+    now, not in an outage."""
     settings = Settings.from_env()
-    adapter = build_openai_adapter(settings)
+    if settings.fallback_provider == "bedrock":
+        adapter = build_bedrock_adapter(settings)
+    else:
+        adapter = build_openai_adapter(settings)
     usage: list[ModelUsage] = []
     answer = await adapter.generate(Answer, PROMPT, record_usage=usage.append)
     assert answer.answer == 4, f"answer {answer}"
     return Result(
         "live_fallback_model",
         "PASS",
-        f"{settings.fallback_model} answered {answer.answer}, "
+        f"{adapter.model} answered {answer.answer}, "
         f"{usage[0].input_tokens} in / {usage[0].output_tokens} out, {cost_text(usage[0])}",
     )
 

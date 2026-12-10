@@ -27,14 +27,16 @@ from underwriting.service import RunResult
 
 # USD per million tokens (input, output, cached input), keyed by the model that answered.
 # Foundry bills Anthropic's standard rates for a Global deployment; US Data Zone costs 1.1x.
-# Prompt caching is disabled for Claude, so it has no cached input price; OpenAI caches long
-# prompts on its own and bills the cached tokens at a lower rate.
+# Prompt caching is disabled for Claude, so it has no cached input price; GPT models cache long
+# prompts on their own, and the cached tokens are billed at a lower rate.
 PRICES_PER_MTOK: dict[str, tuple[float, float, float | None]] = {
     "claude-opus-5": (5.00, 25.00, None),
+    "us.openai.gpt-6.2-sol": (2.20, 11.00, 0.11),
     "gpt-4o": (2.50, 10.00, 1.25),
 }
 PRICING_SOURCE = (
     "platform.claude.com pricing, Claude in Microsoft Foundry, checked 2026-12-02; "
+    "AWS Price List, Amazon Bedrock in us-east-1, checked 2026-12-10; "
     "openai.com API pricing, checked 2026-12-04"
 )
 DEFAULT_CASES = ["APP-001", "APP-002", "APP-003"]

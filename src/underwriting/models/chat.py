@@ -20,12 +20,15 @@ class ProviderErrors:
     """A provider SDK's exception classes, grouped by what each means for the pipeline."""
 
     # A timeout or dropped connection.
-    no_response: type[Exception]
+    no_response: type[Exception] | tuple[type[Exception], ...]
     # Rate limited, overloaded or a server error: worth retrying, or the fallback.
     unavailable: tuple[type[Exception], ...]
     # Any other error status (authentication, unknown model, invalid request): retrying
     # won't help.
-    rejected: type[Exception]
+    rejected: type[Exception] | tuple[type[Exception], ...]
+    # For an SDK that raises one class for every error status: whether this `rejected` error
+    # is really an outage.
+    is_outage: Callable[[Exception], bool] = lambda _: False
     # A response that reports a failure in its body, which LangChain raises as a ValueError:
     # whether it means the model is unavailable or the request was rejected, or None when
     # the ValueError isn't such a response.
@@ -49,12 +52,13 @@ class ChatModelAdapter:
     # invalid output before its usage is read; given the class's strict JSON schema instead,
     # it returns the response for the checks below.
     schema_as_json: bool = False
-    # Where the response says why the model stopped; LangChain normalizes it for Anthropic
-    # and OpenAI, while Ollama reports its own field. "stop" means the answer is complete.
+    # Where the response says why the model stopped; LangChain normalizes it for Anthropic,
+    # OpenAI and Bedrock, while Ollama reports its own field. "stop" means the answer is complete.
     finish_reason_key: str = "normalized_finish_reason"
     # Ollama compiles the schema into a grammar that must match a `pattern` in full, so the
     # pattern \S ("contains a non-space character") would allow one character only. The
-    # schema it gets has no patterns; validating the answer below still enforces them.
+    # schema it gets has no patterns, nor does Bedrock's, whose grammar we can't inspect;
+    # validating the answer below still enforces them.
     drop_patterns: bool = False
 
     async def generate[T: BaseModel](
@@ -74,7 +78,8 @@ class ChatModelAdapter:
             raise ModelUnavailableError(f"{type(error).__name__}: {error}") from error
         except self.errors.rejected as error:
             record_usage(self._unreported("error_response"))
-            raise ModelRequestError(f"{type(error).__name__}: {error}") from error
+            failed = ModelUnavailableError if self.errors.is_outage(error) else ModelRequestError
+            raise failed(f"{type(error).__name__}: {error}") from error
         except ValueError as error:
             failure = self.errors.failed_response(error)
             if failure is None:
