@@ -18,7 +18,9 @@ from underwriting.schemas import (
     ValidatedApplication,
 )
 
-PROMPT_VERSION = "recommendation_v2"
+# v3 lists the forbidden summary words: v2 asked for "referral triggers", so a clean case's
+# "no referral triggers" summary failed the decision-word check on every attempt.
+PROMPT_VERSION = "recommendation_v3"
 # For small local models, which tend to name the decision in the summary: the same memo
 # contract, with the forbidden words listed and the summary framed as the risk factors.
 LOCAL_PROMPT_VERSION = "recommendation_local_v1"
@@ -26,7 +28,7 @@ PROMPTS_DIR = Path(__file__).resolve().parents[1] / "prompts"
 
 
 def prompt_version_for(provider: Provider) -> str:
-    """The local-model prompt on-prem; Claude keeps the prompt it was evaluated with."""
+    """The local-model prompt on-prem; the Claude prompt for every hosted provider."""
     return LOCAL_PROMPT_VERSION if provider == "ollama" else PROMPT_VERSION
 
 

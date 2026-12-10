@@ -9,6 +9,7 @@ from tests.fakes import ScriptedAdapter, error_from
 from underwriting.agents.recommendation import (
     DECISION_WORDS,
     LOCAL_PROMPT_VERSION,
+    PROMPT_VERSION,
     PROMPTS_DIR,
     prompt_version_for,
     recommendation_agent,
@@ -688,20 +689,20 @@ async def test_recommendation_system_prompt_excludes_applicant_text():
     assert SUMMARY not in model.prompts[0].system
 
 
-async def test_recommendation_prompt_by_default_is_the_evaluated_claude_prompt():
+async def test_recommendation_prompt_by_default_is_the_claude_prompt():
     model = _model(_memo())
 
     await _recommend(model=model)
 
-    assert model.prompts[0].system == (PROMPTS_DIR / "recommendation_v2.md").read_text()
+    assert model.prompts[0].system == (PROMPTS_DIR / "recommendation_v3.md").read_text()
 
 
 def test_recommendation_prompt_on_prem_is_the_local_model_prompt():
     assert prompt_version_for("ollama") == "recommendation_local_v1"
 
 
-def test_recommendation_prompt_with_claude_is_the_evaluated_prompt():
-    assert prompt_version_for("foundry") == "recommendation_v2"
+def test_recommendation_prompt_with_claude_is_the_claude_prompt():
+    assert prompt_version_for("foundry") == "recommendation_v3"
 
 
 async def test_recommendation_prompt_version_given_selects_its_system_prompt():
@@ -712,12 +713,17 @@ async def test_recommendation_prompt_version_given_selects_its_system_prompt():
     assert model.prompts[0].system == (PROMPTS_DIR / f"{LOCAL_PROMPT_VERSION}.md").read_text()
 
 
-def _banned_in_local_prompt() -> list[str]:
-    """The word forms the local-model prompt tells the model never to use in the summary."""
-    text = (PROMPTS_DIR / f"{LOCAL_PROMPT_VERSION}.md").read_text()
-    return re.search(r"any capitalization: (.*?)\. Code shows", text).group(1).split(", ")
+BANNED_LIST = re.compile(r"any capitalization: (.*?)\. Code shows")
+BOTH_PROMPTS = pytest.mark.parametrize("version", [PROMPT_VERSION, LOCAL_PROMPT_VERSION])
 
 
+def _banned_in_prompt(version: str) -> list[str]:
+    """The word forms this prompt tells the model never to use in the summary."""
+    text = (PROMPTS_DIR / f"{version}.md").read_text()
+    return BANNED_LIST.search(text).group(1).split(", ")
+
+
+@BOTH_PROMPTS
 @pytest.mark.parametrize(
     "decision, forms",
     [
@@ -727,11 +733,27 @@ def _banned_in_local_prompt() -> list[str]:
     ],
     ids=["approve", "refer", "deny"],
 )
-def test_recommendation_local_prompt_lists_every_form_the_summary_check_rejects(decision, forms):
+def test_recommendation_prompt_lists_every_form_the_summary_check_rejects(version, decision, forms):
     # The list the model reads and the check code applies must be the same words.
     rejected = [w for w in forms if DECISION_WORDS[decision].fullmatch(w)]
 
-    assert set(rejected) <= set(_banned_in_local_prompt())
+    assert set(rejected) <= set(_banned_in_prompt(version))
+
+
+@BOTH_PROMPTS
+def test_recommendation_prompt_summary_instruction_models_no_decision_word(version):
+    # v2 asked the summary to cover "referral triggers", so a clean case's "no referral
+    # triggers" failed the check on every attempt. Outside the banned list and the
+    # Wrong examples, the summary instruction may not use a word the check rejects.
+    text = (PROMPTS_DIR / f"{version}.md").read_text()
+    summary = text.split("1. summary:", 1)[1].split("2. points:", 1)[0]
+    lines = [
+        BANNED_LIST.sub("", line)
+        for line in summary.splitlines()
+        if not line.strip().startswith("Wrong:")
+    ]
+
+    assert not [line for line in lines for words in DECISION_WORDS.values() if words.search(line)]
 
 
 # Live model: one call per case, shared by the tests below.
@@ -764,6 +786,14 @@ def live_app_002() -> ProposedRecommendation:
 @pytest.fixture(scope="module")
 def live_sprinkler_unknown() -> ProposedRecommendation:
     return _live_recommend(_assessment(SPRINKLER_UNKNOWN, unknowns=(UNKNOWN_SPRINKLERS,)))
+
+
+@pytest.mark.llm
+def test_live_recommendation_clean_approval_memo_keeps_the_contract():
+    # APP-001's shape: nothing fired. v2's summary named "referral triggers" here every time.
+    recommendation = _live_recommend(_assessment(NOTHING_FIRED))
+
+    assert recommendation.decision == "approve" and recommendation.memo.points == []
 
 
 @pytest.mark.llm
