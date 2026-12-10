@@ -17,7 +17,13 @@ def test_settings_only_credentials_set_model_is_opus_5(default_settings):
     assert default_settings.model == "claude-opus-5"
 
 
-def test_settings_only_credentials_set_fallback_is_gpt_4o(default_settings):
+def test_settings_only_credentials_set_fallback_is_gpt_on_bedrock(default_settings):
+    fallback = (default_settings.fallback_provider, default_settings.bedrock_model)
+
+    assert fallback == ("bedrock", "us.openai.gpt-6.2-sol")
+
+
+def test_settings_only_credentials_set_openai_model_is_gpt_4o(default_settings):
     assert default_settings.fallback_model == "gpt-4o"
 
 
@@ -50,6 +56,29 @@ def test_settings_ollama_provider_and_model_are_read_from_the_environment():
 def test_settings_unknown_provider_raises_configuration_error():
     with pytest.raises(ConfigurationError):
         Settings.from_env(CREDENTIALS | {"UNDERWRITING_PROVIDER": "bedrock"})
+
+
+def test_settings_fallback_provider_is_read_from_the_environment():
+    settings = Settings.from_env(CREDENTIALS | {"UNDERWRITING_FALLBACK_PROVIDER": "openai"})
+
+    assert settings.fallback_provider == "openai"
+
+
+def test_settings_unknown_fallback_provider_raises_configuration_error():
+    with pytest.raises(ConfigurationError):
+        Settings.from_env(CREDENTIALS | {"UNDERWRITING_FALLBACK_PROVIDER": "gemini"})
+
+
+def test_settings_bedrock_model_is_read_from_the_environment():
+    settings = Settings.from_env(CREDENTIALS | {"BEDROCK_MODEL": "us.openai.gpt-6-luna"})
+
+    assert settings.bedrock_model == "us.openai.gpt-6-luna"
+
+
+def test_settings_aws_region_is_read_from_the_environment():
+    settings = Settings.from_env(CREDENTIALS | {"AWS_REGION": "us-west-2"})
+
+    assert settings.aws_region == "us-west-2"
 
 
 def test_settings_openai_api_key_is_read_from_the_environment():

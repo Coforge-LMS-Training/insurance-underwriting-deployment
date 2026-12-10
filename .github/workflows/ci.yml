@@ -41,7 +41,7 @@ jobs:
       ANTHROPIC_FOUNDRY_API_KEY: ${{ secrets.ANTHROPIC_FOUNDRY_API_KEY }}
       ANTHROPIC_FOUNDRY_RESOURCE: ${{ secrets.ANTHROPIC_FOUNDRY_RESOURCE }}
       ANTHROPIC_FOUNDRY_BASE_URL: ${{ secrets.ANTHROPIC_FOUNDRY_BASE_URL }}
-      # Claude only: the live tests evaluate the primary model, so no OpenAI key is needed.
+      # Claude only: the live tests evaluate the primary model, so no AWS login is needed.
       UNDERWRITING_USE_FALLBACK: "false"
     steps:
       - uses: actions/checkout@v7

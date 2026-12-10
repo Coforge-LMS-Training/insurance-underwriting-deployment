@@ -1,12 +1,15 @@
-"""The model every agent uses: Claude in Foundry, falling back to OpenAI when Claude is
-unavailable unless the fallback is turned off, or a local Ollama model on its own; and the
-fault injection wrapper when a fault mode is set."""
+"""The model every agent uses: Claude in Foundry, falling back to GPT on Amazon Bedrock
+(or on OpenAI) when Claude is unavailable unless the fallback is turned off, or a local Ollama
+model on its own; and the fault injection wrapper when a fault mode is set."""
+
+from typing import Any
 
 import httpx2
 from langchain_core.callbacks import BaseCallbackHandler
 
 from underwriting.config import Settings
 from underwriting.models.base import ModelAdapter
+from underwriting.models.bedrock import build_bedrock_adapter
 from underwriting.models.fallback import FallbackAdapter
 from underwriting.models.faults import FaultInjectingAdapter
 from underwriting.models.foundry import build_foundry_adapter
@@ -24,6 +27,7 @@ def build_model_adapter(
     *,
     case_id: str | None = None,
     http_client: httpx2.AsyncClient | None = None,
+    bedrock_client: Any = None,
     openai_http_client: httpx2.AsyncClient | None = None,
     callbacks: list[BaseCallbackHandler] | None = None,
 ) -> ModelAdapter:
@@ -37,10 +41,13 @@ def build_model_adapter(
         adapter = build_ollama_adapter(settings, callbacks=callbacks)
     elif settings.use_fallback:
         primary = build_foundry_adapter(settings, http_client=http_client, callbacks=callbacks)
-        adapter = FallbackAdapter(
-            primary,
-            build_openai_adapter(settings, http_client=openai_http_client, callbacks=callbacks),
-        )
+        if settings.fallback_provider == "bedrock":
+            fallback = build_bedrock_adapter(settings, client=bedrock_client, callbacks=callbacks)
+        else:
+            fallback = build_openai_adapter(
+                settings, http_client=openai_http_client, callbacks=callbacks
+            )
+        adapter = FallbackAdapter(primary, fallback)
     else:
         adapter = build_foundry_adapter(settings, http_client=http_client, callbacks=callbacks)
     if settings.fault_mode is None or case_id != FAULT_CASE:

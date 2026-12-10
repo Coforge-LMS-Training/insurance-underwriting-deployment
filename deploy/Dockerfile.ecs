@@ -4,8 +4,7 @@ FROM astral/uv:0.13.6-python3.12-trixie-slim
 ENV UV_LINK_MODE=copy \
     UV_COMPILE_BYTECODE=1 \
     UV_PYTHON_DOWNLOADS=never \
-    PYTHONPATH=/app \
-    UNDERWRITING_USE_FALLBACK=false
+    PYTHONPATH=/app
 
 RUN useradd --create-home app
 WORKDIR /app
@@ -25,4 +24,5 @@ RUN uv sync --locked --no-dev \
 
 # Secrets come from AWS Secrets Manager at runtime, never from the image.
 ENTRYPOINT [".venv/bin/python", "-m", "deploy.ecs_runner"]
-CMD ["APP-002"]
+# Every case with a prepared input; a run can name its own cases instead.
+CMD ["APP-001", "APP-002", "APP-003", "APP-011", "APP-012", "APP-014"]

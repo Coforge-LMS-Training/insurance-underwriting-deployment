@@ -39,6 +39,8 @@ CLI_ENV_VARS = [
     "ANTHROPIC_FOUNDRY_RESOURCE",
     "ANTHROPIC_FOUNDRY_BASE_URL",
     "OPENAI_API_KEY",
+    "UNDERWRITING_FALLBACK_PROVIDER",
+    "BEDROCK_MODEL",
     "UNDERWRITING_MODEL",
     "UNDERWRITING_FALLBACK_MODEL",
     "UNDERWRITING_EFFORT",
@@ -98,7 +100,6 @@ def workdir(tmp_path, monkeypatch) -> Path:
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("ANTHROPIC_FOUNDRY_API_KEY", "test-key")
     monkeypatch.setenv("ANTHROPIC_FOUNDRY_RESOURCE", "test-resource")
-    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
     return tmp_path
 
 

@@ -1,15 +1,22 @@
-"""Offline fakes: a fake Foundry endpoint behind the real SDK, and a scripted model adapter."""
+"""Offline fakes: model endpoints behind the real SDKs, and a scripted adapter."""
 
 import asyncio
 import json
 from collections.abc import Awaitable
 from dataclasses import dataclass, field
+from io import BytesIO
+from typing import Any
+from urllib.parse import unquote, urlsplit
 
 import httpx2
+from botocore.awsrequest import AWSPreparedRequest, AWSResponse
+from botocore.exceptions import ReadTimeoutError
 from pydantic import BaseModel
 
+from underwriting.config import Settings
 from underwriting.errors import ModelUnavailableError
 from underwriting.models import ModelUsage, Prompt, UsageSink
+from underwriting.models.bedrock import bedrock_client
 
 ERROR_BODY = {"type": "error", "error": {"type": "api_error", "message": "simulated"}}
 
@@ -141,6 +148,54 @@ class FakeOpenAI:
 
     def client(self) -> httpx2.AsyncClient:
         return httpx2.AsyncClient(transport=httpx2.MockTransport(self.handle))
+
+
+def converse_response(text: str, *, stop_reason: str = "end_turn", cached_tokens: int = 0) -> dict:
+    """A Bedrock Converse response, as the API returns it."""
+    return {
+        "output": {"message": {"role": "assistant", "content": [{"text": text}]}},
+        "stopReason": stop_reason,
+        "metrics": {"latencyMs": 1},
+        # Converse reports cached tokens apart from inputTokens: 12 input tokens in total.
+        "usage": {
+            "inputTokens": 12 - cached_tokens,
+            "outputTokens": 5,
+            "totalTokens": 17,
+            "cacheReadInputTokens": cached_tokens,
+        },
+    }
+
+
+class _Body(BytesIO):
+    """A response body as botocore reads it."""
+
+    def stream(self, **_kwargs):
+        yield self.read()
+
+
+@dataclass
+class FakeBedrock:
+    """The Bedrock endpoint: answers with `status` and `body`, or no response at all when
+    `timing_out` is set. Keeps every request body, with the model its URL names."""
+
+    status: int = 200
+    body: dict = field(default_factory=lambda: converse_response('{"answer": 4}'))
+    timing_out: bool = False
+    requests: list[dict] = field(default_factory=list)
+
+    def handle(self, request: AWSPreparedRequest, **_kwargs) -> AWSResponse:
+        model = unquote(urlsplit(request.url).path.split("/")[2])
+        self.requests.append({"model": model, **json.loads(request.body)})
+        if self.timing_out:
+            raise ReadTimeoutError(endpoint_url=request.url)
+        body = self.body if self.status == 200 else {"message": "simulated"}
+        return AWSResponse(request.url, self.status, {}, _Body(json.dumps(body).encode()))
+
+    def client(self, settings: Settings) -> Any:
+        """The real client, with its requests answered here instead of sent."""
+        client = bedrock_client(settings)
+        client.meta.events.register("before-send.bedrock-runtime.Converse", self.handle)
+        return client
 
 
 @dataclass(frozen=True)

@@ -26,6 +26,8 @@ ENV_VARS = [
     "ANTHROPIC_FOUNDRY_RESOURCE",
     "ANTHROPIC_FOUNDRY_BASE_URL",
     "OPENAI_API_KEY",
+    "UNDERWRITING_FALLBACK_PROVIDER",
+    "BEDROCK_MODEL",
     "UNDERWRITING_MODEL",
     "UNDERWRITING_USE_FALLBACK",
     "GUARDRAIL_LAMBDA_NAME",
@@ -88,7 +90,7 @@ def _stdout_lines(capsys) -> list[dict[str, Any]]:
 
 @pytest.fixture
 def workdir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """An isolated working directory with Foundry-only env vars and no OpenAI key."""
+    """An isolated working directory with Foundry-only env vars and no fallback."""
     monkeypatch.chdir(tmp_path)
     for var in ENV_VARS:
         monkeypatch.delenv(var, raising=False)

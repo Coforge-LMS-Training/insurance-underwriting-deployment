@@ -156,10 +156,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         _log("rejected", error="GUARDRAIL_LAMBDA_NAME is not set")
         return 1
 
-    # ECS runs Foundry-only by default so no OpenAI fallback key is required.
-    env = {"UNDERWRITING_USE_FALLBACK": "false", **os.environ}
     try:
-        settings = Settings.from_env(env)
+        settings = Settings.from_env()
         guardrail_client = LambdaGuardrailClient(
             lambda_name, region_name=os.environ.get("AWS_REGION")
         )
