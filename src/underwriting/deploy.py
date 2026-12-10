@@ -159,6 +159,8 @@ def _log_prepared(prepared: RecommendationInput) -> None:
 
 
 def _log(event: str, **fields: Any) -> None:
+    # Langfuse's trace ID, always null here: deployed runs aren't traced there.
+    fields.pop("trace_id", None)
     # Flushed at once: a task that stops still leaves every line it wrote.
     print(json.dumps({"event": event, **fields}), flush=True)
 

@@ -97,6 +97,13 @@ def test_deploy_prepare_every_line_names_its_case_and_run(workdir, capsys):
     assert all(line["case_id"] and line["run_id"] for line in _lines(capsys))
 
 
+def test_deploy_prepare_no_line_has_a_trace_id(workdir, capsys):
+    # Attempts and results carry one for Langfuse, which a deployed run doesn't use.
+    main(["prepare", OFFLINE_CASE])
+
+    assert all("trace_id" not in line for line in _lines(capsys))
+
+
 def test_deploy_prepare_of_an_incomplete_application_logs_its_escalation(workdir, capsys):
     main(["prepare", OFFLINE_CASE])
 
