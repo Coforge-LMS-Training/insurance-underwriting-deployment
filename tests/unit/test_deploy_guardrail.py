@@ -5,8 +5,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from botocore.exceptions import ClientError
 from pydantic import ValidationError
 
+from deploy import lambda_guardrail
 from deploy.contracts import GuardrailInvocation
 from deploy.guardrail_client import GuardrailInvocationError, LambdaGuardrailClient
 from deploy.lambda_guardrail import PolicyHashMismatchError, handler, process_guardrail_event
@@ -305,6 +307,212 @@ def test_lambda_handler_missing_table_env_raises_configuration_error(monkeypatch
 
     with pytest.raises(ConfigurationError, match="DECISIONS_TABLE_NAME"):
         handler(_event(), None)
+
+
+# ---------- lambda_guardrail: structured logs ----------
+
+
+class _Lines:
+    """Captures what the Lambda logs, one dict per JSON line."""
+
+    def __init__(self) -> None:
+        self.records: list[dict[str, Any]] = []
+
+    def __call__(self, event: str, **fields: Any) -> None:
+        # Round-trip through JSON, as CloudWatch would see the line.
+        self.records.append(json.loads(json.dumps({"event": event, **fields}, default=str)))
+
+    def events(self) -> list[str]:
+        return [r["event"] for r in self.records]
+
+    def first(self, event: str) -> dict[str, Any]:
+        return next(r for r in self.records if r["event"] == event)
+
+
+class _DeniedStore:
+    """Fake DynamoDB table that refuses the write as an IAM-denied PutItem would."""
+
+    table_name = "decisions"
+
+    def save(self, item: dict[str, Any]) -> None:
+        raise ClientError(
+            {"Error": {"Code": "AccessDeniedException", "Message": "not authorized"}}, "PutItem"
+        )
+
+
+class _Context:
+    """The parts of the Lambda context object the handler reads."""
+
+    aws_request_id = "req-1"
+    function_version = "$LATEST"
+
+    def get_remaining_time_in_millis(self) -> int:
+        return 14_000
+
+
+def _logged(event: dict[str, Any], store: Any = None) -> _Lines:
+    lines = _Lines()
+    process_guardrail_event(event, policy=POLICY, store=store or _RecordingStore(), log=lines)
+    return lines
+
+
+def _logged_failure(event: dict[str, Any], store: Any = None) -> _Lines:
+    lines = _Lines()
+    with pytest.raises((ValidationError, PolicyHashMismatchError, ClientError)):
+        process_guardrail_event(event, policy=POLICY, store=store or _ExplodingStore(), log=lines)
+    return lines
+
+
+def _handler_lines(capsys) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in capsys.readouterr().out.splitlines() if line]
+
+
+def test_lambda_log_valid_proposal_traces_each_step_in_order():
+    assert _logged(_event()).events() == [
+        "request_validated",
+        "guardrail_checked",
+        "decision_saved",
+    ]
+
+
+def test_lambda_log_valid_proposal_names_case_and_run_on_every_line():
+    records = _logged(_event()).records
+
+    assert {(r["case_id"], r["run_id"]) for r in records} == {("APP-002", "run-123")}
+
+
+def test_lambda_log_request_validated_states_the_proposal_and_score():
+    line = _logged(_event()).first("request_validated")
+
+    assert (line["proposed_decision"], line["reason_codes"], line["memo_points"]) == (
+        "refer",
+        REASON_CODES,
+        1,
+    )
+
+
+def test_lambda_log_kept_proposal_is_not_overridden():
+    line = _logged(_event()).first("guardrail_checked")
+
+    assert (line["final_decision"], line["overridden"], line["findings"]) == ("refer", False, [])
+
+
+def test_lambda_log_tampered_approve_is_overridden_with_its_finding():
+    line = _logged(_event(TAMPERED_APPROVE_PROPOSAL)).first("guardrail_checked")
+
+    assert (line["proposed_decision"], line["final_decision"], line["overridden"]) == (
+        "approve",
+        "refer",
+        True,
+    )
+    assert [f["check"] for f in line["findings"]] == ["decision_precedence"]
+
+
+def test_lambda_log_valid_proposal_contains_no_applicant_or_memo_text():
+    application = PREPARED_APP_002.validated_application.application
+    text = json.dumps(_logged(_event()).records)
+
+    for secret in (
+        application.business_name,
+        application.business_description,
+        VALID_MEMO.summary,
+        VALID_MEMO.points[0].text,
+    ):
+        assert secret not in text
+
+
+def test_lambda_log_invalid_payload_lists_error_locations():
+    line = _logged_failure(_event() | {"proposed": "SENTINEL applicant text"}).first("rejected")
+
+    assert (line["stage"], line["case_id"], line["errors"][0]["loc"]) == (
+        "validation",
+        "APP-002",
+        ["proposed"],
+    )
+
+
+def test_lambda_log_invalid_payload_leaves_out_the_input_values():
+    lines = _logged_failure(_event() | {"proposed": "SENTINEL applicant text"})
+
+    assert "SENTINEL" not in json.dumps(lines.records)
+
+
+def test_lambda_log_policy_mismatch_states_both_policies():
+    line = _logged_failure(_event(policy_hash="deadbeef")).first("rejected")
+
+    assert (line["stage"], line["caller_policy"]["hash"], line["lambda_policy"]["hash"]) == (
+        "policy_check",
+        "deadbeef",
+        POLICY.content_hash,
+    )
+
+
+def test_lambda_log_denied_write_states_the_aws_error_code():
+    line = _logged_failure(_event(), _DeniedStore()).first("rejected")
+
+    assert (line["stage"], line["error_type"], line["error_code"]) == (
+        "persist",
+        "ClientError",
+        "AccessDeniedException",
+    )
+
+
+def test_lambda_log_denied_write_logs_no_saved_decision():
+    assert "decision_saved" not in _logged_failure(_event(), _DeniedStore()).events()
+
+
+def test_lambda_log_decision_saved_names_the_table():
+    store = _RecordingStore()
+    store.table_name = "decisions"  # type: ignore[attr-defined]
+
+    assert _logged(_event(), store).first("decision_saved")["table"] == "decisions"
+
+
+def test_lambda_handler_logs_start_and_finish_with_request_id(monkeypatch, capsys):
+    monkeypatch.setenv("DECISIONS_TABLE_NAME", "decisions")
+    monkeypatch.setattr(
+        lambda_guardrail, "DynamoDBDecisionStore", lambda *a, **k: _RecordingStore()
+    )
+
+    handler(_event(), _Context())
+
+    lines = [r for r in _handler_lines(capsys) if r["event"] != "policy_loaded"]
+    assert [r["event"] for r in lines] == [
+        "invocation_started",
+        "request_validated",
+        "guardrail_checked",
+        "decision_saved",
+        "invocation_finished",
+    ]
+    assert {r["request_id"] for r in lines} == {"req-1"}
+    assert (lines[-1]["outcome"], lines[-1]["final_decision"]) == ("persisted", "refer")
+
+
+def test_lambda_handler_marks_only_the_first_invocation_as_a_cold_start(monkeypatch, capsys):
+    monkeypatch.setenv("DECISIONS_TABLE_NAME", "decisions")
+    monkeypatch.setattr(
+        lambda_guardrail, "DynamoDBDecisionStore", lambda *a, **k: _RecordingStore()
+    )
+    monkeypatch.setattr(lambda_guardrail, "_COLD_START", True)
+
+    handler(_event(), _Context())
+    handler(_event(), _Context())
+
+    started = [r for r in _handler_lines(capsys) if r["event"] == "invocation_started"]
+    assert [r["cold_start"] for r in started] == [True, False]
+
+
+def test_lambda_handler_missing_table_env_logs_config_rejection_and_error_outcome(
+    monkeypatch, capsys
+):
+    monkeypatch.delenv("DECISIONS_TABLE_NAME", raising=False)
+
+    with pytest.raises(ConfigurationError):
+        handler(_event(), _Context())
+
+    lines = _handler_lines(capsys)
+    assert (lines[-2]["event"], lines[-2]["stage"]) == ("rejected", "config")
+    assert (lines[-1]["event"], lines[-1]["outcome"]) == ("invocation_finished", "error")
 
 
 # ---------- LambdaGuardrailClient ----------
