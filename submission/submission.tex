@@ -136,6 +136,7 @@ nowhere in this document, the image, the task definition or the logs.\par}
 {\small
 \textbf{Contents}\par
 \begin{enumerate}[leftmargin=1.4em,itemsep=0pt]
+\item[] Overview: how the Recommendation Agent works, end to end \dotfill\ \pageref{sec:overview}
 \item IAM role and its attached policy, with scoped permissions \dotfill\ \pageref{sec:iam}
 \item Building, pushing and deploying the container to ECS Fargate under that role \dotfill\ \pageref{sec:build}
 \item AWS deployment running and producing correct output \dotfill\ \pageref{sec:awsrun}
@@ -144,6 +145,153 @@ nowhere in this document, the image, the task definition or the logs.\par}
 \item Cost, complexity and output-quality comparison, and recommendation \dotfill\ \pageref{sec:compare}
 \end{enumerate}}
 \end{titlepage}
+
+% =====================================================================
+\phantomsection\label{sec:overview}
+\section*{Overview: how the Recommendation Agent works}
+\addcontentsline{toc}{section}{Overview: how the Recommendation Agent works}
+
+The Week~8 project is a four-agent underwriting pipeline for a synthetic restaurant insurance program (a Business Owner's
+Policy), built as a LangGraph graph. The \emph{intake} agent validates the application, \emph{enrichment} matches it to
+property and claims records, \emph{risk scoring} applies the policy's rules to compute a score, and the \emph{recommendation}
+agent turns that score into approve, refer or deny with an underwriter memo. A deterministic guardrail then checks the
+recommendation before it is recorded. All applications, records and rules are synthetic.
+
+This lab deploys only the last step: the recommendation agent and the guardrail. The first three agents ran once on a laptop,
+and \code{python -m underwriting.deploy prepare} saved each case's state at that point (the validated application, its
+records and the risk assessment) to \code{data/risk_scoring_outputs/<case>.json}. Those files are the deployed agent's input.
+
+\subsection*{What is baked in where}
+\begin{table}[H]\small\centering
+\begin{tabularx}{\linewidth}{@{}L{3.3cm}Y@{}}
+\toprule
+\textbf{Place} & \textbf{What it holds}\\
+\midrule
+Agent image\newline(ECR, run by ECS) & The \code{underwriting} package, the ECS runner \code{deploy/ecs_runner.py}, the underwriting
+policy \code{data/policy_v1.json} and the six prepared cases in \code{data/risk_scoring_outputs/}, alongside the Week~8 sample
+applications and records. Its default command is the six case IDs. The Foundry key is not in it: ECS injects the key from
+Secrets Manager when the task starts.\\
+Guardrail image\newline(Lambda) & The same \code{underwriting} package, the handler \code{deploy/lambda_guardrail.py} and its own
+copy of \code{policy_v1.json}. No case data: each case arrives in the request.\\
+DynamoDB table & Output only: one item per case holding the final decision, written by the guardrail. Inputs are not loaded
+into DynamoDB, S3 or any shared store; they travel inside the agent image and in each request to the Lambda.\\
+Inside the running task & LangGraph checkpoints (a SQLite file) and per-case result files under \code{artifacts/}. They
+disappear when the task stops; CloudWatch Logs and DynamoDB are the lasting record.\\
+\bottomrule
+\end{tabularx}
+\caption{Where code, rules and data live. Both images are built from the same repository commit.}
+\end{table}
+
+\subsection*{The sample cases}
+The Week~8 sample set has eight synthetic applications. Six reach the recommendation step and are prepared in the image. The
+other two stop earlier by design (APP-004 is missing three required fields; APP-007 has no claims history), so this agent has
+nothing to decide for them.
+
+\begin{table}[H]\small\centering
+\begin{tabularx}{\linewidth}{@{}lL{3.5cm}YL{1.9cm}@{}}
+\toprule
+\textbf{Case} & \textbf{Business} & \textbf{What it exercises} & \textbf{Expected}\\
+\midrule
+APP-001 & Harbor Street Café & A clean application: no rule scores any points. & approve, 0\\
+\textbf{APP-002} & \textbf{Ember \& Oak Trattoria} & \textbf{The test input.} Wood-fired oven, 22\% alcohol sales, hoods cleaned
+every six months and one prior cooking fire. & \textbf{refer, 55}\\
+APP-003 & Night Owl Grill \& Tap & Five risk factors push the score into the deny band. & deny, 75\\
+APP-011 & Juniper Row Kitchen & A fire report that doesn't establish the cause, so the score is a range (30--40) across the
+approve/refer boundary. & refer, 30--40\\
+APP-012 & Canal Street Noodle House & The loss history says fire suppression was missing at the time; the application reports a
+later upgrade. The mismatch is a referral trigger. & refer, 20\\
+APP-014 & Willow Corner Café & Third-party delivery, music and nonalcoholic beer, none of which is a listed referral trigger. &
+approve, 0\\
+\bottomrule
+\end{tabularx}
+\caption{The six prepared cases, all run by the task's default command. Section~\ref{sec:awsrun} shows each one's actual
+result.}
+\end{table}
+
+\subsection*{One case, end to end}
+For each case named in its command, the task runs these steps in turn (Figure~\ref{fig:flow}), then exits.
+
+\begin{enumerate}[leftmargin=1.6em]
+\item \textbf{Load.} The runner reads the case's prepared file and the policy from the image. A file prepared under a different
+policy version or contents (compared by hash) is rejected.
+\item \textbf{Code decides.} \code{policy.decide} applies the decision precedence: a knockout or a score of 61--100 is
+\emph{deny}; a referral trigger, or a score range that spans two bands, is \emph{refer}; otherwise the score band decides
+(0--30 approve, 31--60 refer). Code also writes the headline, the reason codes and, for a referral, one information request
+per reason.
+\item \textbf{The model writes the memo.} The case facts, the decision and the reason codes go to Claude Opus 5 in Microsoft
+Foundry, which returns a structured memo: a summary and one point per reason. If Foundry is unavailable (a timeout, a
+connection error, 408, 424, 429 or a 5xx), the same request goes to GPT-6.2 Sol on Amazon Bedrock.
+\item \textbf{Code checks the memo.} The summary may not name a decision, and every point may cite only reason codes recorded
+for the case. A memo that fails these checks, or a model call that fails, is retried: three attempts in all, with backoff.
+After the third failure the case is escalated for human review instead of being decided, and the logs record each failed
+attempt and a \code{result} line with \code{"escalation_reason": "ESC_STAGE_FAILURE"}.
+\item \textbf{The guardrail Lambda.} The runner invokes the Lambda synchronously with the proposal and the case. The Lambda
+validates the request strictly and refuses it if its own policy copy has a different hash. It then re-derives the decision
+with the same precedence and checks the reason codes, the memo's citations and the headline; any failed check changes the
+decision to \emph{refer} and is recorded as a finding. Finally it writes \code{case_id}, \code{run_id}, \code{decision},
+\code{recommendation} and \code{guardrail_findings} to DynamoDB with \code{PutItem} (a rerun replaces the case's item) and
+returns the final decision.
+\item \textbf{Log.} The runner prints an \code{attempt} line for each model attempt and a \code{result} line for each case to
+stdout, which ECS ships to CloudWatch Logs. The Lambda logs IDs, codes, decisions and timings, never applicant text or the
+memo. After the last case the container exits with code 0.
+\end{enumerate}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+  font=\sffamily\scriptsize,
+  stp/.style={draw=#1,rounded corners=2pt,align=center,inner sep=3pt,fill=white,text width=4.3cm},
+  stp/.default=ink,
+  ext/.style={draw=#1,rounded corners=2pt,align=center,inner sep=3pt,fill=white,text width=3.4cm},
+  ext/.default=ink,
+  zone/.style={draw=#1,rounded corners=4pt,thick},
+  lab/.style={font=\sffamily\scriptsize\bfseries,anchor=south west,inner sep=2pt},
+  arr/.style={-{Stealth[length=5pt]},thick,color=accent},
+  farr/.style={-{Stealth[length=5pt]},thick,dashed,color=muted},
+  note/.style={font=\sffamily\tiny,color=muted,align=center}]
+
+% ECS task
+\draw[zone=okgreen,fill=okgreen!4] (4.6,0.35) rectangle (9.45,8.15);
+\node[lab,color=okgreen] at (4.6,8.15) {ECS Fargate task (agent image)};
+\node[stp] (a1) at (7.05,7.5) {\textbf{1. Load} the prepared case and\\policy v1, both baked into the image};
+\node[stp] (a2) at (7.05,6.3) {\textbf{2. Code decides}: decision, headline,\\reason codes, information requests};
+\node[stp] (a3) at (7.05,5.1) {\textbf{3. The model writes the memo}};
+\node[stp] (a4) at (7.05,3.9) {\textbf{4. Code checks the memo}\\no decision words; only recorded codes};
+\node[stp] (a5) at (7.05,1.0) {\textbf{6. Log} an \texttt{attempt} and a \texttt{result}\\line per case to stdout};
+
+% model providers
+\node[lab,color=muted] at (0.25,6.5) {Model providers (HTTPS)};
+\node[ext=todo,fill=todo!4] (fdy) at (1.95,6.0) {\textbf{Claude Opus 5}\\Microsoft Foundry (primary)};
+\node[ext] (br) at (1.95,4.6) {\textbf{GPT-6.2 Sol}\\Amazon Bedrock (fallback)};
+\node[ext=muted,dashed] (esc) at (1.95,2.2) {\textbf{Escalate} for human review\\(\texttt{ESC\_STAGE\_FAILURE}),\\recorded in the logs};
+
+% guardrail Lambda
+\draw[zone=accent,fill=accent!3] (10.35,0.35) rectangle (15.1,4.75);
+\node[lab,color=accent] at (10.35,4.75) {Guardrail Lambda (guardrail image)};
+\node[stp=accent] (l1) at (12.7,3.9) {\textbf{5a. Validate} the request; refuse it\\if the policy hash differs};
+\node[stp=accent] (l2) at (12.7,2.45) {\textbf{5b. Re-check} decision precedence,\\reason codes, memo citations and\\headline; any finding $\Rightarrow$ refer};
+\node[stp=accent] (l3) at (12.7,1.0) {\textbf{5c. PutItem}: case\_id, run\_id,\\decision, recommendation, findings};
+
+% stores
+\node[ext,text width=3.0cm] (cw)  at (7.05,-0.3) {\textbf{CloudWatch Logs}};
+\node[ext,text width=3.0cm] (ddb) at (12.7,-0.35) {\textbf{DynamoDB}\\decisions table};
+
+% arrows
+\draw[arr] (a1) -- (a2);
+\draw[arr] (a2) -- (a3);
+\draw[arr] (a3) -- (a4);
+\draw[{Stealth[length=5pt]}-{Stealth[length=5pt]},thick,color=accent] (a3.west) -- (fdy.east);
+\draw[farr,{Stealth[length=5pt]}-{Stealth[length=5pt]}] (a3.west) -- (br.east);
+\draw[farr] (a4.west) -| node[pos=0.3,below,note]{after 3 failed attempts} (esc.north);
+\draw[arr] (a4.east) -- node[above,note]{invoke\\(sync)} (l1.west);
+\draw[arr] (l1) -- (l2);
+\draw[arr] (l2) -- (l3);
+\draw[arr] (l3) -- (ddb);
+\draw[arr] (l3.west) -- node[above,note]{final\\decision} (a5.east);
+\draw[arr] (a5) -- (cw);
+\end{tikzpicture}
+\caption{The path of one case through the deployment. Dashed paths run only on failure.}\label{fig:flow}
+\end{figure}
 
 % =====================================================================
 \section{IAM role and its attached policy}\label{sec:iam}
