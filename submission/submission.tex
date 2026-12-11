@@ -78,7 +78,7 @@
 \newcommand{\shot}[3]{%
   \begin{figure}[H]\centering
   \IfFileExists{screenshots/#1}{%
-    \includegraphics[width=\linewidth,height=0.40\textheight,keepaspectratio]{screenshots/#1}}{%
+    \includegraphics[width=\linewidth,height=0.60\textheight,keepaspectratio]{screenshots/#1}}{%
     \begin{tcolorbox}[enhanced,colback=white,colframe=muted,boxrule=0.6pt,arc=2pt,
       borderline={0.6pt}{0pt}{muted,dashed},frame hidden,width=\linewidth,halign=left,
       left=8pt,right=8pt,top=6pt,bottom=6pt]
@@ -237,6 +237,10 @@ What the agent's role \emph{cannot} do is just as deliberate:
 
 \subsection{The task execution role}
 
+\shot{01b-execution-role-permissions.png}{IAM console: the execution role's single inline policy.}
+{IAM $\rightarrow$ Roles $\rightarrow$ \code{cohort2-team_sarthak-underwriting-task-execution-role} $\rightarrow$ Permissions, with
+\code{pull-image-read-secret-write-logs} expanded.}
+
 \begin{term}
 $ aws iam get-role-policy --role-name cohort2-team_sarthak-underwriting-task-execution-role \
     --policy-name pull-image-read-secret-write-logs --query PolicyDocument
@@ -278,6 +282,10 @@ the container's stdout. The group was created in advance with 14-day retention, 
 \end{table}
 
 \subsection{The guardrail Lambda role}
+
+\shot{01c-lambda-role-permissions.png}{IAM console: the guardrail Lambda role's single inline policy.}
+{IAM $\rightarrow$ Roles $\rightarrow$ \code{cohort2-team_sarthak-underwriting-lambda-role} $\rightarrow$ Permissions, with
+\code{put-decision-write-logs} expanded.}
 
 \begin{term}
 $ aws iam get-role-policy --role-name cohort2-team_sarthak-underwriting-lambda-role \
