@@ -29,3 +29,7 @@ Inbound rules tab is empty.
 default VPC.
 08-subnet-routes.png                   VPC resource map: the two subnets; the four route tables (public, private, the regional NAT's own
 \texttt{rtb-08038d26...}, and the unused main table); the internet gateway and the NAT gateway.
+09a-onprem-ollama-terminal.png         Terminal: the local model in \texttt{ollama list}, and loaded on the GPU in
+\texttt{ollama ps}.
+09b-onprem-result-terminal.png         Terminal: the saved result of the on-prem APP-002 run \texttt{ec80069c...}:
+\texttt{refer}, score 55, no guardrail findings.

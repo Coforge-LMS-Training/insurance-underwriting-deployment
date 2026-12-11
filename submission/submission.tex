@@ -95,7 +95,7 @@
 
 % =====================================================================
 \begin{titlepage}
-\vspace*{1.2cm}
+\vspace*{0.2cm}
 {\color{muted}\small Coforge Associate FDE Training Program II \textperiodcentered{} Week 9 Lab}\par
 \vspace{6pt}
 {\Huge\bfseries\color{accent} Deploying the Recommendation Agent\par}
@@ -103,7 +103,7 @@
 {\LARGE to AWS and to a Simulated On-Prem Environment\par}
 \vspace{14pt}
 {\large Team \texttt{team\_sarthak} (cohort 2) \textperiodcentered{} Sarthak Kakkar, Tejdeep, Rachit\par}
-{\color{muted} 10 December 2026 \textperiodcentered{} AWS account 104005345381, region us-east-1\par}
+{\color{muted} 10--11 December 2026 \textperiodcentered{} AWS account 104005345381, region us-east-1\par}
 
 \vspace{18pt}
 \begin{keybox}[title={At a glance}]
@@ -111,7 +111,7 @@
 \begin{tabularx}{\linewidth}{@{}L{3.1cm}Y@{}}
 \textbf{Agent} & The \emph{recommendation agent} from the Week 8 underwriting pipeline. Code decides
 approve / refer / deny from the risk score; the model writes the underwriter memo; a guardrail
-checks every claim in the memo before the decision is recorded.\\
+checks the decision and every reason code the memo cites before the decision is recorded.\\
 \textbf{AWS} & Image \code{bf26b5f-rerun} (built from commit \code{bf26b5f}) in ECR, run as a one-shot ECS Fargate task (ARM64, 0.25 vCPU,
 0.5 GB) in a \emph{private} subnet under the dedicated role \code{cohort2-team_sarthak-underwriting-task-role}.
 Model: Claude Opus 5 in Microsoft Foundry, with GPT-6.2 Sol on Amazon Bedrock as fallback.
@@ -120,6 +120,10 @@ Guardrail: Lambda writing to DynamoDB.\\
 sales, 1 prior claim, score 55).\\
 \textbf{AWS result} & \textcolor{okgreen}{\textbf{refer}}, score 55, five reason codes, first attempt,
 guardrail findings: none. Task exited 0; all six prepared cases decided.\\
+\textbf{On-prem} & The same agent, inputs and guardrail in one local process, with Gemma 3 12B served by Ollama on
+\code{localhost}. No cloud service and no fallback.\\
+\textbf{On-prem result} & \textcolor{okgreen}{\textbf{refer}}, score 55, the same five reason codes, first attempt,
+guardrail findings: none. All six cases got the same decisions as on AWS.\\
 \end{tabularx}
 \end{keybox}
 
@@ -129,7 +133,8 @@ guardrail findings: none. Task exited 0; all six prepared cases decided.\\
 (\code{describe-*}, \code{get-*}, \code{list-*}, CloudTrail \code{lookup-events}, CloudWatch
 \code{get-log-events}) made from an IAM Identity Center session on 10 Dec 2026 (around 16:15 ET, and again at
 21:40--22:00 ET after the documented run). The screenshots were taken in the AWS console and terminal during that run.
-No secret value was read: the Foundry key is referenced only by its Secrets Manager ARN and appears
+The on-prem facts come from one run on a laptop on 11 Dec 2026, 10:15--10:17 ET: its output lines, its saved result files
+and a record of the sockets its processes held open. No secret value was read: the Foundry key is referenced only by its Secrets Manager ARN and appears
 nowhere in this document, the image, the task definition or the logs.\par}
 
 \vspace{10pt}
@@ -141,6 +146,7 @@ nowhere in this document, the image, the task definition or the logs.\par}
 \item Building, pushing and deploying the container to ECS Fargate under that role \dotfill\ \pageref{sec:build}
 \item AWS deployment running and producing correct output \dotfill\ \pageref{sec:awsrun}
 \item Networking configuration: subnet and security group rules \dotfill\ \pageref{sec:net}
+\item Simulated on-prem deployment running and producing correct output \dotfill\ \pageref{sec:onprem}
 \item Deployment, networking and access-control documentation \dotfill\ \pageref{sec:doc}
 \item Cost, complexity and output-quality comparison, and recommendation \dotfill\ \pageref{sec:compare}
 \end{enumerate}}
@@ -714,15 +720,19 @@ this deployment produced. The APP-002 item holds the same headline, reason codes
 line and no guardrail findings; APP-002 is \texttt{refer}, run \texttt{6697c699...}.}{DynamoDB Explore items.}
 
 \subsection{The Bedrock fallback, verified under the same role}\label{sec:bedrockcheck}
-Foundry answered every call, so the fallback never ran in the documented runs. To prove the fallback path works under the
-task role, a one-off task (\code{cohort2-team_sarthak-underwriting-bedrock-check:1}, since deregistered and deleted) ran
-the same image with the same roles, subnet and security group, and made one \code{Converse} call to
+Foundry answered every call, so the fallback never ran in the documented runs. To prove the task role can reach the
+fallback model, a one-off task (\code{cohort2-team_sarthak-underwriting-bedrock-check:1}, since deregistered and deleted)
+ran an earlier image of the agent with the same roles, subnet and security group, and made one \code{Converse} call to
 \code{us.openai.gpt-6.2-sol}:
 
 \begin{term}
 {"event": "bedrock_check", "role": "cohort2-team_sarthak-underwriting-task-role", "status": "ok",
  "answer": "{\"answer\":4}", "usage": {"inputTokens": 35, "outputTokens": 11, "totalTokens": 46}}
 \end{term}
+
+The switch from Foundry to Bedrock was tested separately, from a laptop with a simulated Foundry outage (HTTP 529): GPT-6.2
+Sol answered all six cases on the first attempt, with the expected decisions. A full fallback run inside ECS has not been
+done.
 
 % =====================================================================
 \section{Networking configuration}\label{sec:net}
@@ -857,6 +867,105 @@ console's network defaults: both subnets, the VPC default security group and a p
 and those defaults should not be used for this task.}
 
 % =====================================================================
+\section{Simulated on-prem deployment running and producing correct output}\label{sec:onprem}
+A laptop stands in for the client's server: an Apple M5 with 24~GB of memory, running Ollama 0.40.0 and
+\code{gemma3:12b}, an open-weight model with 12.2 billion parameters, quantized to 4 bits (Q4\_K\_M). It ran the same six
+prepared files, agent code and policy as the AWS task. The guardrail runs the same checks inside the process instead of in a
+Lambda.
+
+\subsection{Commands}
+Setting \code{UNDERWRITING_PROVIDER=ollama} selects the local model and its prompt, \code{recommendation_local_v1}, and
+turns the cloud fallback off. No cloud key is needed.
+
+\begin{term}
+# 1. Once, while online: download the model
+ollama pull gemma3:12b
+
+# 2. Run the recommendation agent and the guardrail on the six prepared cases
+UNDERWRITING_PROVIDER=ollama OLLAMA_MODEL=gemma3:12b OLLAMA_BASE_URL=http://localhost:11434 \
+  .venv/bin/python -m underwriting.deploy recommend APP-001 APP-002 APP-003 APP-011 APP-012 APP-014
+
+$ ollama ps          # during the run: the whole model is on the laptop's GPU
+NAME          ID              SIZE      PROCESSOR    CONTEXT    RUNNER
+gemma3:12b    478f8be57615    8.1 GB    100% GPU     4096       llamacpp
+\end{term}
+
+\shot{09a-onprem-ollama-terminal.png}{Terminal: the local model in \texttt{ollama list}, and loaded on the GPU in
+\texttt{ollama ps}.}{Terminal output of \code{ollama list} and \code{ollama ps}, with the model loaded.}
+
+\subsection{The output for APP-002}
+The process writes the same JSON lines as the ECS task, to the terminal instead of CloudWatch, and saves each result to
+\code{artifacts/results/<case>/<run_id>.json}. Abridged:
+
+\begin{term}
+{"event": "attempt", "case_id": "APP-002", "run_id": "ec80069c-54b1-4486-a550-9830ca38aaf8",
+ "stage": "recommendation", "attempt": 1, "duration_ms": 20332.37, "status": "success",
+ "prompt_version": "recommendation_local_v1",
+ "usage": [{"model": "gemma3:12b", "outcome": "response", "input_tokens": 1368, "output_tokens": 246}]}
+{"event": "result", "case_id": "APP-002", "status": "decided", "policy_version": "v1",
+ "final_recommendation": {
+   "decision": "refer",
+   "recommendation": {
+     "headline": "Refer: score 55; PRIOR_LOSSES, HOOD_MAINTENANCE, SOLID_FUEL_COOKING, LIQUOR_SHARE, PROPERTY_PROTECTION",
+     "information_requests": [ ... the same five requests as on AWS ... ],
+     "memo": {
+       "summary": "A prior cooking fire originating in the exhaust duct, infrequent hood cleaning, use of solid fuel
+                   cooking, a significant portion of alcohol sales, and limited property protection contribute to
+                   the score.",
+       "points": [
+         {"text": "A prior fire claim (CLM-002-01) involving the exhaust duct serving the wood-burning oven resulted in
+                   20 points.", "codes": ["PRIOR_LOSSES"], "source_ids": []},
+         {"text": "Hood cleaning occurs every six months, which is a contributing factor.",
+          "codes": ["HOOD_MAINTENANCE"]},
+         {"text": "The business uses solid fuel cooking, which adds to the score.", ...},
+         {"text": "The business derives 22% of its revenue from alcohol sales.", ...},
+         {"text": "Property protection is limited, which contributes to the score.", ...}]}},
+   "guardrail_findings": []},
+ "escalation_reason": null, "failure": null}
+\end{term}
+
+\textbf{Why this is the correct output.} It is the decision, headline, reason codes and information requests that policy v1
+requires for a score of 55, and the ones the AWS run produced. The memo cites each of the five rules that scored points,
+every fact in it matches the case file, and the guardrail found nothing to correct.
+
+\shot{09b-onprem-result-terminal.png}{Terminal: the saved result of the on-prem APP-002 run \texttt{ec80069c...}:
+\texttt{refer}, score 55, no guardrail findings.}{Terminal output of \code{jq} on the saved APP-002 result file.}
+
+\subsection{All six prepared cases in the same run}
+\begin{table}[H]\small\centering
+\begin{tabular}{@{}lllrrrr@{}}
+\toprule
+\textbf{Case} & \textbf{Decision} & \textbf{Headline} & \textbf{Attempts} & \textbf{Model ms} & \textbf{In tok} & \textbf{Out tok}\\
+\midrule
+APP-001 & approve & score 0; no risk factor fired & 1 & 13\,309 & 1\,285 & 54\\
+\textbf{APP-002} & \textbf{refer} & \textbf{score 55; five factors} & \textbf{1} & \textbf{20\,332} & \textbf{1\,368} & \textbf{246}\\
+APP-003 & deny & score 75; five factors & 1 & 24\,651 & 1\,366 & 306\\
+APP-011 & refer & score 30--40; claim cause unknown & 1 & 15\,171 & 1\,300 & 169\\
+APP-012 & refer & score 20; records discrepancy & 1 & 20\,815 & 1\,481 & 244\\
+APP-014 & approve & score 0; no risk factor fired & 1 & 7\,515 & 1\,301 & 50\\
+\midrule
+\multicolumn{5}{@{}l}{Totals (model: \code{gemma3:12b} on every call)} & 8\,101 & 1\,069\\
+\bottomrule
+\end{tabular}
+\caption{The on-prem run, 10:15:02--10:16:46 ET on 11 Dec 2026, exit code 0. Every decision matches the AWS run, and there
+were no guardrail findings. APP-001's time includes loading the model into memory.}
+\end{table}
+
+\subsection{Nothing left the machine}
+While the six cases ran, \code{lsof} listed the network sockets of the agent process and of Ollama about once a second. Every
+socket in every sample was on the loopback address:
+
+\begin{term}
+$ lsof -nP -a -p <pid> -i          # one sample of each process, trimmed
+python3.1  56621  TCP 127.0.0.1:52097->127.0.0.1:11434 (ESTABLISHED)      the agent, calling Ollama
+ollama      9219  TCP 127.0.0.1:11434 (LISTEN)                            reachable from this machine only
+llama-ser  56647  TCP 127.0.0.1:52059 (LISTEN)                            Ollama's model runner
+\end{term}
+
+The laptop itself stayed online, so this shows that the agent does not \emph{use} an outside connection, not that one was
+impossible. Section~\ref{sec:doc} covers what a real air gap would add.
+
+% =====================================================================
 \section{Deployment, networking and access-control documentation}\label{sec:doc}
 
 \subsection{IAM: who can do what}
@@ -887,8 +996,8 @@ the reasoning for each choice.
 \toprule
 \textbf{Concern} & \textbf{AWS deployment} & \textbf{Simulated on-prem}\\
 \midrule
-Model & Claude Opus 5 in Microsoft Foundry (Azure); GPT-6.2 Sol on Bedrock as fallback & An open-weight model on Ollama at
-\code{localhost:11434} (\code{OLLAMA_MODEL}); no fallback\\
+Model & Claude Opus 5 in Microsoft Foundry (Azure); GPT-6.2 Sol on Bedrock as fallback & Gemma 3 12B, an open-weight model, on Ollama at
+\code{localhost:11434}; no fallback\\
 Data path & Application data leaves AWS for Azure on every call (and for Bedrock US regions on fallback) & Data never leaves
 the machine; loopback only\\
 Compute & ECS Fargate one-shot task, ARM64, 0.25 vCPU / 0.5 GB; model compute is the provider's & Local Python process; the
@@ -940,9 +1049,9 @@ boundary with no outbound path proves. For them, ``the model runs inside our bou
 \textbf{Item} & \textbf{AWS deployment} & \textbf{On-prem}\\
 \midrule
 Model tokens, 6-case run & 13\,670 in + 1\,900 out on Claude Opus 5 $\approx$ \$0.12 at \$5/\$25 per million (Anthropic list
-price; Foundry bills on Microsoft's price sheet) & \$0 per token\\
-Model tokens, APP-002 & 2\,317 in + 441 out $\approx$ \$0.023 & \$0\\
-Fallback model & Bedrock per-token pricing, paid only when it answers (one 46-token check so far) & n/a\\
+price; Foundry bills on Microsoft's price sheet) & 8\,101 in + 1\,069 out on Gemma 3 12B: \$0 per token\\
+Model tokens, APP-002 & 2\,317 in + 441 out $\approx$ \$0.023 & 1\,368 in + 246 out: \$0\\
+Fallback model & Bedrock per-token pricing, paid only when it answers (from ECS, one 46-token check so far) & n/a\\
 Compute per run & Fargate ARM, 0.25 vCPU / 0.5 GB for about 1.5 min: well under \$0.01 & Electricity on hardware already owned\\
 Standing cost & NAT gateway \$0.045/h ($\approx$\$33 per 30 days) + its public IPv4 \$0.005/h + \$0.045/GB processed;
 Secrets Manager \$0.40/month; ECR storage for five images; Lambda, DynamoDB and logs: cents & Hardware purchase, power,
@@ -969,10 +1078,36 @@ air gap, offline mirrors for packages, images and weights add the most work.
 \end{itemize}
 
 \subsection{Output quality}
-On AWS, Claude Opus 5 decided all six cases on the first attempt, with memos that cited the correct rules and points and
-passed the guardrail with no findings. A smaller on-prem model cannot change a decided case's outcome, because code computes
-the decision, headline, reason codes and information requests; the difference shows up in memo accuracy, retries,
-escalations and latency. The repository's limitations section records that small local models occasionally
+Both models decided all six cases on the first attempt with no guardrail findings, and the decisions were identical. That
+is by design: code computes the decision, headline, reason codes and information requests, so the model cannot change them.
+The differences are in the memo and the speed.
+
+\begin{table}[H]\small\centering
+\begin{tabularx}{\linewidth}{@{}L{3.6cm}YY@{}}
+\toprule
+\textbf{Six-case run} & \textbf{AWS: Claude Opus 5} & \textbf{On-prem: Gemma 3 12B}\\
+\midrule
+Decisions as expected & 6 of 6 & 6 of 6\\
+Attempts per case & 1 & 1\\
+Guardrail findings & 0 & 0\\
+Model time, all six cases & 25.8 s & 101.8 s, including the model load\\
+Model time, APP-002 & 5.4 s & 20.3 s\\
+APP-002 memo & Gives the points for all five rules & Correct facts, but gives the points for one rule of five\\
+\bottomrule
+\end{tabularx}
+\caption{Output quality and speed, from the two documented runs.}
+\end{table}
+
+Reading the Gemma memos against the case files turned up two weaknesses that the guardrail does not catch, because it checks
+which codes a memo cites, not whether its prose is right:
+\begin{itemize}
+\item \textbf{APP-012 cites the wrong reason.} The case is a referral because the claim record contradicts the application
+(\code{RT_RECORDS_DISCREPANCY}). The memo describes both contradictions correctly but files them under \code{PRIOR_LOSSES},
+and no point cites the discrepancy code.
+\item \textbf{APP-014 misreads a fact.} The summary lists ``infrequent hood cleaning'' among the reasons the risk is low.
+\end{itemize}
+
+One run per model is a small sample. The repository's limitations section also records that small local models occasionally
 cite a claim ID or a reason the case does not have; such memos are retried and, after three failures, escalated rather than
 recorded.
 
@@ -981,7 +1116,7 @@ recorded.
 \small Deploy \textbf{inside the client's boundary}: the on-prem pattern demonstrated here, scaled up to GPU servers in the
 client's data centre, with the strongest open-weight model they can host, an internal registry for images, packages and
 weights, and no outbound route. Keep the code-decides / model-explains split and the guardrail, so a weaker model costs
-retries, not wrong decisions. The AWS deployment as built is \emph{not} suitable: every call sends application data to
+retries and weaker memos, not wrong decisions, and have an underwriter read each memo against the case. The AWS deployment as built is \emph{not} suitable: every call sends application data to
 Azure, and the \code{us.} Bedrock profile can route across US regions. If the requirement is ``in country'' rather than ``no
 cloud'', a middle option is AWS in an in-country region with an in-region Bedrock model as the \emph{primary}, VPC endpoints
 instead of the NAT, and no Foundry.
