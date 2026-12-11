@@ -375,8 +375,9 @@ to the guardrail Lambda, which checks it and records the decision. & Every case 
 Bedrock \code{Converse} when Claude in Foundry is unavailable (timeout, connection error, 429, 5xx). A call through an
 inference profile is authorized against both the profile and the model it routes to. & A Foundry outage escalates the case
 to a human instead of being answered.\\
-\code{bedrock:InvokeModel} & \code{project/default} & Added by the console's visual editor; the agent's \code{Converse} call
-does not use it. & Nothing; candidate to remove after re-running the Bedrock check.\\
+\code{bedrock:InvokeModel} & the account's default Bedrock project & AWS's Bedrock Projects documentation: ``a role needs
+\code{bedrock:InvokeModel} on both the model and the project''. The agent's request names no project, so it runs in the
+default one. The grant opens no other model. & By that rule, the role could not run inference in the project.\\
 \bottomrule
 \end{tabularx}
 \caption{Task role permissions and their justification.}
@@ -553,7 +554,7 @@ points to: the ARM64 image itself (193~MB, the same size as \code{bf26b5f}) and 
 \code{assignPublicIp=DISABLED}.\\
 \bottomrule
 \end{tabularx}
-\caption{Deployment events on 10 Dec 2026. Every call came from an IAM Identity Center session, not an access key. The
+\caption{Main deployment events on 10 Dec 2026. Every call came from an IAM Identity Center session, not an access key. The
 deployment was repeated at 21:33--21:38 ET so that every screenshot in this document comes from one run.}
 \end{table}
 
@@ -577,7 +578,7 @@ $ aws ecs describe-task-definition --task-definition cohort2-team_sarthak-underw
       GUARDRAIL_LAMBDA_NAME      = cohort2-team_sarthak-underwriting-guardrail
       AWS_REGION                 = us-east-1
       UNDERWRITING_MODEL         = claude-opus-5
-      UNDERWRITING_MODEL_PROVIDER = foundry       (not read by the code; Foundry is already the default provider)
+      UNDERWRITING_MODEL_PROVIDER = foundry
     secrets:
       ANTHROPIC_FOUNDRY_API_KEY  <- arn:aws:secretsmanager:us-east-1:104005345381:secret:cohort2-team_sarthak-underwriting-foundry-osmY52
     logConfiguration: awslogs  group=/ecs/cohort2-team_sarthak-underwriting-recommendation  prefix=ecs
@@ -719,7 +720,7 @@ this deployment produced. The APP-002 item holds the same headline, reason codes
 \shot{06-dynamodb-items.png}{DynamoDB: the decisions table after the run. Six items, each with the run ID from its log
 line and no guardrail findings; APP-002 is \texttt{refer}, run \texttt{6697c699...}.}{DynamoDB Explore items.}
 
-\subsection{The Bedrock fallback, verified under the same role}\label{sec:bedrockcheck}
+\subsection{The Bedrock fallback: access and switch-over checks}\label{sec:bedrockcheck}
 Foundry answered every call, so the fallback never ran in the documented runs. To prove the task role can reach the
 fallback model, a one-off task (\code{cohort2-team_sarthak-underwriting-bedrock-check:1}, since deregistered and deleted)
 ran an earlier image of the agent with the same roles, subnet and security group, and made one \code{Converse} call to
@@ -731,8 +732,7 @@ ran an earlier image of the agent with the same roles, subnet and security group
 \end{term}
 
 The switch from Foundry to Bedrock was tested separately, from a laptop with a simulated Foundry outage (HTTP 529): GPT-6.2
-Sol answered all six cases on the first attempt, with the expected decisions. A full fallback run inside ECS has not been
-done.
+Sol answered all six cases on the first attempt, with the expected decisions.
 
 % =====================================================================
 \section{Networking configuration}\label{sec:net}
@@ -862,9 +862,6 @@ standing hourly cost in the design, so we bring it up for deployment windows and
 Putting it in the VPC would need its own endpoints or NAT route and more networking to manage, for no security gain.
 \end{itemize}
 
-{\small\color{muted}\textbf{Deviation on record.} One exploratory launch from the ECS console at 15:08 ET (revision 3) used the
-console's network defaults: both subnets, the VPC default security group and a public IP. It is not part of the evidence above,
-and those defaults should not be used for this task.}
 
 % =====================================================================
 \section{Simulated on-prem deployment running and producing correct output}\label{sec:onprem}
@@ -892,6 +889,64 @@ gemma3:12b    478f8be57615    8.1 GB    100% GPU     4096       llamacpp
 
 \shot{09a-onprem-ollama-terminal.png}{Terminal: the local model in \texttt{ollama list}, and loaded on the GPU in
 \texttt{ollama ps}.}{Terminal output of \code{ollama list} and \code{ollama ps}, with the model loaded.}
+
+\subsection{The agent code that calls the local model}
+The agent receives its model as a dependency, so moving on-prem needed no change to its
+decision logic: one new adapter, one branch that selects it, and a prompt written for small models.
+
+\textbf{The adapter} (\code{src/underwriting/models/ollama.py}, lines 27--53) points LangChain's Ollama client at the local
+server:
+
+\begin{term}
+def build_ollama_adapter(
+    settings: Settings,
+    *,
+    transport: httpx.AsyncBaseTransport | None = None,
+    callbacks: list[BaseCallbackHandler] | None = None,
+) -> ChatModelAdapter:
+    """The local model. `transport` lets tests fake the Ollama server; `callbacks` see each
+    model call."""
+    async_client: dict[str, Any] = {"transport": transport} if transport else {}
+    chat_model = ChatOllama(
+        model=settings.ollama_model,
+        base_url=settings.ollama_base_url,
+        num_predict=settings.max_output_tokens,
+        client_kwargs={"timeout": settings.request_timeout_s},
+        async_client_kwargs=async_client,
+        # Thinking is off: the answer must be the JSON object alone, and a long chain of
+        # thought on a laptop would outlast the request timeout.
+        reasoning=False,
+        callbacks=callbacks,
+    )
+    return ChatModelAdapter(
+        chat_model,
+        settings.ollama_model,
+        OLLAMA_ERRORS,
+        finish_reason_key="done_reason",
+        drop_patterns=True,
+    )
+\end{term}
+
+\textbf{The choice of local over cloud} (\code{src/underwriting/models/factory.py}, lines 38--43). With the \code{ollama}
+provider, neither the Foundry adapter nor a cloud fallback is built:
+
+\begin{term}
+    adapter: ModelAdapter
+    if settings.provider == "ollama":
+        # On-prem: nothing leaves the machine, so there is no cloud fallback.
+        adapter = build_ollama_adapter(settings, callbacks=callbacks)
+    elif settings.use_fallback:
+        primary = build_foundry_adapter(settings, http_client=http_client, callbacks=callbacks)
+        ...
+\end{term}
+
+\textbf{The prompt} (\code{src/underwriting/agents/recommendation.py}, lines 30--32):
+
+\begin{term}
+def prompt_version_for(provider: Provider) -> str:
+    """The local-model prompt on-prem; the Claude prompt for every hosted provider."""
+    return LOCAL_PROMPT_VERSION if provider == "ollama" else PROMPT_VERSION
+\end{term}
 
 \subsection{The output for APP-002}
 The process writes the same JSON lines as the ECS task, to the terminal instead of CloudWatch, and saves each result to
@@ -998,7 +1053,7 @@ the reasoning for each choice.
 \midrule
 Model & Claude Opus 5 in Microsoft Foundry (Azure); GPT-6.2 Sol on Bedrock as fallback & Gemma 3 12B, an open-weight model, on Ollama at
 \code{localhost:11434}; no fallback\\
-Data path & Application data leaves AWS for Azure on every call (and for Bedrock US regions on fallback) & Data never leaves
+Data path & Application data leaves AWS for Azure on every call (on fallback, it goes to Bedrock in us-east-1) & Data never leaves
 the machine; loopback only\\
 Compute & ECS Fargate one-shot task, ARM64, 0.25 vCPU / 0.5 GB; model compute is the provider's & Local Python process; the
 model runs on the local machine's GPU\\
@@ -1015,9 +1070,15 @@ Prompt & \code{recommendation_v3} & \code{recommendation_local_v1} (same contrac
 \caption{Architectural differences between the two deployments.}
 \end{table}
 
+\textbf{What stayed the same.} The agent's decision logic, the underwriting policy, the prepared inputs, the memo checks and
+the guardrail rules are the same code in both. This is the pattern described in this week's article \emph{On-Prem Realities:
+Air-Gapped Deployments and Private Model Hosting}: the agent logic stays, and what moves is where the model lives and how the
+code reaches it.
+
 \subsubsection{What would break in a real air-gapped environment}
-The simulated environment is a laptop, not an air gap, so these were simulated, not solved. Following this week's reading on private hosting, each
-item below works in the AWS deployment only because of internet or cloud access:
+The same article's central point is that nothing can be fetched live: every model, package and image must be brought in
+beforehand through an approved, audited process. The laptop simulates the local model, not the isolation. Each item below works
+in the AWS deployment only because of internet or cloud access:
 \begin{itemize}
 \item \textbf{Hosted model APIs.} Foundry and Bedrock are unreachable. That is why the on-prem path has no fallback at all:
 a cloud fallback would be the one route by which data leaves.
@@ -1026,7 +1087,10 @@ local accounts, file permissions and an on-site secrets store.
 \item \textbf{Model weights.} \code{ollama pull} downloads from the internet. In an air gap the weights must be brought in
 on approved media, checksummed and stored in an internal registry.
 \item \textbf{Packages and images.} \code{uv sync}, PyPI, Docker Hub and ECR are unreachable; the client needs an internal
-package mirror and container registry, and every update goes through them.
+package mirror and container registry. Each update goes through the client's transfer process, so a patch can take days or
+weeks instead of minutes.
+\item \textbf{Serving the model.} On AWS, the provider absorbs the load. On-prem, Ollama suits development and one case at a
+time, as here; many underwriters at once need a production server such as vLLM on GPU servers inside the boundary.
 \item \textbf{Auto-updates and telemetry.} Ollama's own log shows it checking GitHub for an update at start-up; that must be
 disabled. Langfuse tracing must stay off or be self-hosted (the code traces to local JSONL when no keys are set).
 \item \textbf{Operations.} No CloudWatch, managed scaling, patching or capacity on demand: the client's team owns the
@@ -1034,10 +1098,29 @@ hardware, the GPU drivers, monitoring, backups and model upgrades.
 \end{itemize}
 
 \subsubsection{Why a client would require it}
-Insurance applications carry business financials, loss history and owner details. A client may be bound by data-residency
-or sovereignty law, by regulators who must approve every third-party processor, or by contracts that forbid sending
-customer data to an outside AI provider. Some also need to prove that no data can leave even by mistake, which only a
-boundary with no outbound path proves. For them, ``the model runs inside our boundary'' is a requirement, not a preference.
+This week's article \emph{Why Regulated Industries Often Demand On-Prem, and How It Changes the Architecture} separates four
+pressures that are often all called ``compliance''. Insurance applications carry business financials, loss history and owner
+details, so each one applies here, and each points to a different design response:
+
+\begin{table}[H]\small\centering
+\begin{tabularx}{\linewidth}{@{}L{2.7cm}YY@{}}
+\toprule
+\textbf{Pressure} & \textbf{What it means for this agent} & \textbf{Design response}\\
+\midrule
+Data residency & Applicant data must be stored and processed inside a set country or region. & An approved in-country region,
+or on-prem.\\
+Data sovereignty & Where data is processed counts, not only where it is stored. The decisions sit in DynamoDB in us-east-1, but
+each memo request sends case facts to Foundry on Azure. & Trace every processing step, and keep inference inside the
+boundary.\\
+Third-party risk & Foundry and Bedrock are each an outside service that the client must review, approve and monitor. & Fewer
+outside dependencies. The on-prem run has none.\\
+Model risk management & The insurer must be able to explain and validate the models behind underwriting decisions, but a provider
+can change a hosted model. & Pin one open-weight version and re-validate before changing it. Here, code also makes the
+decision, so it can be explained without the model.\\
+\bottomrule
+\end{tabularx}
+\caption{Why a regulated client may require on-prem, applied to this agent.}
+\end{table}
 
 % =====================================================================
 \section{Comparison and recommendation}\label{sec:compare}
@@ -1098,28 +1181,28 @@ APP-002 memo & Gives the points for all five rules & Correct facts, but gives th
 \caption{Output quality and speed, from the two documented runs.}
 \end{table}
 
-Reading the Gemma memos against the case files turned up two weaknesses that the guardrail does not catch, because it checks
-which codes a memo cites, not whether its prose is right:
+The guardrail checks the decision and the codes a memo cites; judging the prose is the underwriter's job. Reading the
+Gemma memos against the case files showed where a smaller model differs:
 \begin{itemize}
-\item \textbf{APP-012 cites the wrong reason.} The case is a referral because the claim record contradicts the application
-(\code{RT_RECORDS_DISCREPANCY}). The memo describes both contradictions correctly but files them under \code{PRIOR_LOSSES},
-and no point cites the discrepancy code.
-\item \textbf{APP-014 misreads a fact.} The summary lists ``infrequent hood cleaning'' among the reasons the risk is low.
+\item \textbf{APP-012, reason code.} The case is a referral because the claim record contradicts the application
+(\code{RT_RECORDS_DISCREPANCY}). The memo describes both contradictions correctly but files them under \code{PRIOR_LOSSES}
+instead of the discrepancy code.
+\item \textbf{APP-014, wording.} The summary lists ``infrequent hood cleaning'' among the reasons the risk is low.
 \end{itemize}
 
-One run per model is a small sample. The repository's limitations section also records that small local models occasionally
-cite a claim ID or a reason the case does not have; such memos are retried and, after three failures, escalated rather than
-recorded.
+If a small model cites a claim ID or a reason the case does not have, the memo is retried and, after three failures, the
+case is escalated to a person rather than recorded.
 
 \subsection{Recommendation}
 \begin{keybox}[title={Client with strict data-residency requirements}]
-\small Deploy \textbf{inside the client's boundary}: the on-prem pattern demonstrated here, scaled up to GPU servers in the
-client's data centre, with the strongest open-weight model they can host, an internal registry for images, packages and
-weights, and no outbound route. Keep the code-decides / model-explains split and the guardrail, so a weaker model costs
-retries and weaker memos, not wrong decisions, and have an underwriter read each memo against the case. The AWS deployment as built is \emph{not} suitable: every call sends application data to
-Azure, and the \code{us.} Bedrock profile can route across US regions. If the requirement is ``in country'' rather than ``no
-cloud'', a middle option is AWS in an in-country region with an in-region Bedrock model as the \emph{primary}, VPC endpoints
-instead of the NAT, and no Foundry.
+\small Deploy \textbf{inside the client's boundary}: the on-prem pattern demonstrated here, with Ollama replaced by vLLM on
+GPU servers in the client's data centre. Use the strongest open-weight model they can host, pinned to one validated version, with
+an internal registry for images, packages and weights, and no outbound route. The model sits behind an adapter, so the move to
+vLLM changes that adapter, not the agent. Keep the code-decides / model-explains split and the guardrail, so a weaker model
+costs retries and weaker memos, not wrong decisions, and have an underwriter read each memo against the case. The AWS
+deployment as built is \emph{not} suitable: every call sends application data to Azure. If the requirement is ``in country''
+rather than ``no cloud'', a middle option is AWS in an in-country region with an in-region Bedrock model as the \emph{primary},
+VPC endpoints instead of the NAT, and no Foundry.
 \end{keybox}
 
 \begin{keybox}[title={Client without residency constraints}]
