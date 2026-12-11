@@ -102,7 +102,7 @@
 \vspace{4pt}
 {\LARGE to AWS and to a Simulated On-Prem Environment\par}
 \vspace{14pt}
-{\large Team \texttt{team\_sarthak} (cohort 2) \textperiodcentered{} Sarthak Kakkar\par}
+{\large Team \texttt{team\_sarthak} (cohort 2) \textperiodcentered{} Sarthak Kakkar, Tejdeep, Rachit\par}
 {\color{muted} 10 December 2026 \textperiodcentered{} AWS account 104005345381, region us-east-1\par}
 
 \vspace{18pt}
@@ -112,7 +112,7 @@
 \textbf{Agent} & The \emph{recommendation agent} from the Week 8 underwriting pipeline. Code decides
 approve / refer / deny from the risk score; the model writes the underwriter memo; a guardrail
 checks every claim in the memo before the decision is recorded.\\
-\textbf{AWS} & Image \code{bf26b5f} in ECR, run as a one-shot ECS Fargate task (ARM64, 0.25 vCPU,
+\textbf{AWS} & Image \code{bf26b5f-rerun} (built from commit \code{bf26b5f}) in ECR, run as a one-shot ECS Fargate task (ARM64, 0.25 vCPU,
 0.5 GB) in a \emph{private} subnet under the dedicated role \code{cohort2-team_sarthak-underwriting-task-role}.
 Model: Claude Opus 5 in Microsoft Foundry, with GPT-6.2 Sol on Amazon Bedrock as fallback.
 Guardrail: Lambda writing to DynamoDB.\\
@@ -127,7 +127,8 @@ guardrail findings: none. Task exited 0; all six prepared cases decided.\\
 {\small\color{muted}
 \textbf{How the evidence was gathered.} AWS facts in this document come from read-only AWS CLI calls
 (\code{describe-*}, \code{get-*}, \code{list-*}, CloudTrail \code{lookup-events}, CloudWatch
-\code{get-log-events}) made from an IAM Identity Center session on 10 Dec 2026 around 16:15 ET.
+\code{get-log-events}) made from an IAM Identity Center session on 10 Dec 2026 (around 16:15 ET, and again at
+21:40--22:00 ET after the documented run). The screenshots were taken in the AWS console and terminal during that run.
 No secret value was read: the Foundry key is referenced only by its Secrets Manager ARN and appears
 nowhere in this document, the image, the task definition or the logs.\par}
 
@@ -166,7 +167,7 @@ ECS itself, before the code starts: pull the image, inject the Foundry key, ship
 The guardrail Lambda: record the decision in DynamoDB, write its own logs.\\
 \bottomrule
 \end{tabularx}
-\caption{The three roles. Task definition revision 5 sets \texttt{taskRoleArn} and \texttt{executionRoleArn} to the first two.}
+\caption{The three roles. Task definition revision 6 sets \texttt{taskRoleArn} and \texttt{executionRoleArn} to the first two.}
 \end{table}
 
 \subsection{The agent's task role}
@@ -314,39 +315,49 @@ human, user or other account can assume any of them. All three have a one-hour m
 
 \subsection{Commands}
 The same ECR + ECS Fargate path as Week 3. The image is built for ARM64 (Fargate Graviton is cheaper per vCPU-hour), tagged
-with the git commit, checked for secrets, then pushed.
+with the git commit, then pushed.
 
 \begin{term}
 # 1. Log in to our registry (short-lived token; no stored credentials)
-aws ecr get-login-password --region us-east-1 | \
-  docker login --username AWS --password-stdin 104005345381.dkr.ecr.us-east-1.amazonaws.com
-
-# 2. Build for ARM64, tagged with the commit
 export ECR=104005345381.dkr.ecr.us-east-1.amazonaws.com
-export AGENT_TAG=$(git rev-parse --short HEAD)            # bf26b5f
+aws ecr get-login-password | docker login --username AWS --password-stdin $ECR
+
+# 2. Build for ARM64, tagged with the commit. Tags are immutable, so this rebuild of bf26b5f is tagged bf26b5f-rerun
+export AGENT_TAG=$(git rev-parse --short HEAD)-rerun      # bf26b5f-rerun
 export AGENT_IMAGE=$ECR/cohort2-team_sarthak-underwriting-recommendation:$AGENT_TAG
 docker buildx build --platform linux/arm64 -f deploy/Dockerfile.ecs -t $AGENT_IMAGE --load .
 
-# 3. Check before pushing: no .env, no credentials in env, no secrets in build args
-docker run --rm --entrypoint env $AGENT_IMAGE | grep -iE "key|secret|token|aws_" || echo "clean"
-docker history --no-trunc $AGENT_IMAGE | grep -iE "key|secret|token" || echo "clean"
-
-# 4. Push, register a task definition pinned to the image digest, run once
+# 3. Push
 docker push $AGENT_IMAGE
-aws ecs register-task-definition --cli-input-json file://taskdef.json
+
+# 4. Register revision 6: revision 5 with only the image changed, pinned to the pushed digest
+export DIGEST=$(aws ecr describe-images --repository-name cohort2-team_sarthak-underwriting-recommendation \
+  --image-ids imageTag=$AGENT_TAG --query 'imageDetails[0].imageDigest' --output text)
+aws ecs describe-task-definition --task-definition cohort2-team_sarthak-underwriting-task:5 --query taskDefinition \
+  | python3 -c '<drop the read-only fields; set image to $ECR/...@$DIGEST; write /tmp/taskdef-new.json>'
+aws ecs register-task-definition --cli-input-json file:///tmp/taskdef-new.json
+
+# 5. Run once in the private subnet with no public IP, wait for it to finish, read the result
 aws ecs run-task --cluster cohort2-team_sarthak-underwriting-cluster \
-  --task-definition cohort2-team_sarthak-underwriting-task:5 --launch-type FARGATE --count 1 \
+  --task-definition cohort2-team_sarthak-underwriting-task:6 --launch-type FARGATE \
   --network-configuration "awsvpcConfiguration={subnets=[subnet-0af82a20953b85ba7],
       securityGroups=[sg-03d81bce8091451b0],assignPublicIp=DISABLED}"
+aws ecs wait tasks-stopped --cluster cohort2-team_sarthak-underwriting-cluster --tasks 071340d0114543348ece46783f49ab99
+aws ecs describe-tasks --cluster cohort2-team_sarthak-underwriting-cluster --tasks 071340d0114543348ece46783f49ab99
 \end{term}
 
-\shot{02-build-push-terminal.png}{Terminal: building and pushing the ARM64 image.}
-{Your terminal showing \code{docker buildx build --platform linux/arm64 ...}, the two ``clean'' checks, and
-\code{docker push} ending with the \code{bf26b5f: digest: sha256:e17331f3...} line.}
+\shot{02a-build-terminal.png}{Terminal: logging in to ECR and building the ARM64 image from commit \texttt{bf26b5f}.}
+{Terminal output of \code{docker buildx build --platform linux/arm64 ...}.}
 
-\shot{03-register-run-terminal.png}{Terminal: registering task definition revision 5 and running the task.}
-{Your terminal showing \code{register-task-definition} returning \code{...:task-definition/cohort2-team_sarthak-underwriting-task:5}
-and \code{run-task} returning the task ARN ending \code{16eefb4f79374a1c98cfc6cc16401da3}.}
+\shot{02c-push-terminal.png}{Terminal: \texttt{docker push}; ECR returns digest \texttt{sha256:b251ef88...df29e442}.}
+{Terminal output of \code{docker push}.}
+
+\shot{03a-register-terminal.png}{Terminal: registering task definition revision 6.}
+{Terminal output of \code{register-task-definition}.}
+
+\shot{03b-run-task-terminal.png}{Terminal: \texttt{run-task} starts task \texttt{071340d0...} on revision 6 in the private subnet
+(\texttt{assignPublicIp=DISABLED}).}
+{Terminal output of \code{run-task}.}
 
 \subsection{What AWS recorded}
 The registry and CloudTrail confirm each step independently of anyone's terminal.
@@ -358,12 +369,18 @@ $ aws ecr describe-images --repository-name cohort2-team_sarthak-underwriting-re
 [ { "tags": ["91a0637"],           "digest": "sha256:2974596d...", "pushed": "2026-12-09T15:26:55-05:00" },
   { "tags": ["410da65", "latest"], "digest": "sha256:78c05f2f...", "pushed": "2026-12-10T11:25:56-05:00" },
   { "tags": ["675dcf6"],           "digest": "sha256:765b9ef3...", "pushed": "2026-12-10T15:20:17-05:00" },
-  { "tags": ["bf26b5f"],           "digest": "sha256:e17331f3...", "pushed": "2026-12-10T15:46:32-05:00" } ]
+  { "tags": ["bf26b5f"],           "digest": "sha256:e17331f3...", "pushed": "2026-12-10T15:46:32-05:00" },
+  { "tags": null,                  "digest": "sha256:bad38455...", "pushed": "2026-12-10T21:33:16-05:00" },
+  { "tags": null,                  "digest": "sha256:139fcd75...", "pushed": "2026-12-10T21:33:16-05:00" },
+  { "tags": ["bf26b5f-rerun"],     "digest": "sha256:b251ef88...", "pushed": "2026-12-10T21:33:16-05:00" } ]
 
 $ aws ecr describe-repositories --repository-names cohort2-team_sarthak-underwriting-recommendation \
     --query 'repositories[0].{mutability:imageTagMutability,encryption:encryptionConfiguration}'
 { "mutability": "IMMUTABLE", "encryption": { "encryptionType": "AES256" } }
 \end{term}
+
+The rerun push is a multi-platform index (\code{bf26b5f-rerun}). The two untagged entries pushed with it are what that index
+points to: the ARM64 image itself (193~MB, the same size as \code{bf26b5f}) and Docker's build attestation.
 
 \begin{table}[H]\small\centering
 \begin{tabularx}{\linewidth}{@{}L{2.2cm}L{4.2cm}Y@{}}
@@ -375,31 +392,38 @@ $ aws ecr describe-repositories --repository-names cohort2-team_sarthak-underwri
 15:20:17 & \code{PutImage} & \code{675dcf6}: merge of the Bedrock-fallback pull request.\\
 15:25:43 / :45 & \code{RegisterTaskDefinition}, \code{RunTask} & Revision 4, first run with the fallback code.\\
 15:46:33 & \code{PutImage} & \code{bf26b5f}: merge of the log clean-up pull request.\\
-15:48:31 / :33 & \code{RegisterTaskDefinition}, \code{RunTask} & \textbf{Revision 5, the run documented in Section~\ref{sec:awsrun}.}\\
+15:48:31 / :33 & \code{RegisterTaskDefinition}, \code{RunTask} & Revision 5; the same six decisions as the documented run.\\
+21:33:16 & \code{PutImage} & \code{bf26b5f-rerun}: rebuild of commit \code{bf26b5f}, same code.\\
+21:34:55 & \code{RegisterTaskDefinition} & Revision 6: revision 5 with only the image digest changed.\\
+21:36:42 & \code{RunTask} & \textbf{Revision 6, the run documented in Section~\ref{sec:awsrun}}: private subnet, our SG,
+\code{assignPublicIp=DISABLED}.\\
 \bottomrule
 \end{tabularx}
-\caption{Deployment events on 10 Dec 2026. Every call came from an IAM Identity Center session, not an access key.}
+\caption{Deployment events on 10 Dec 2026. Every call came from an IAM Identity Center session, not an access key. The
+deployment was repeated at 21:33--21:38 ET so that every screenshot in this document comes from one run.}
 \end{table}
 
-\subsection{Task definition revision 5}
+\subsection{Task definition revision 6}
 The image is pinned by digest, so a later push cannot change what this revision runs (tags are also immutable). The Foundry
-key is a \code{secrets} reference, not an environment value.
+key is a \code{secrets} reference, not an environment value. Compared with revision 5, the only field that differs is the
+image digest.
 
 \begin{term}
-$ aws ecs describe-task-definition --task-definition cohort2-team_sarthak-underwriting-task:5   # summarized
-  family: cohort2-team_sarthak-underwriting-task        revision: 5     status: ACTIVE
+$ aws ecs describe-task-definition --task-definition cohort2-team_sarthak-underwriting-task:6   # summarized
+  family: cohort2-team_sarthak-underwriting-task        revision: 6     status: ACTIVE
   requiresCompatibilities: FARGATE    networkMode: awsvpc    cpu: 256    memory: 512
   runtimePlatform: { cpuArchitecture: ARM64, operatingSystemFamily: LINUX }
   taskRoleArn:      arn:aws:iam::104005345381:role/cohort2-team_sarthak-underwriting-task-role
   executionRoleArn: arn:aws:iam::104005345381:role/cohort2-team_sarthak-underwriting-task-execution-role
   container: recommendation-agent   essential: true   portMappings: []
     image: 104005345381.dkr.ecr.us-east-1.amazonaws.com/cohort2-team_sarthak-underwriting-recommendation
-           @sha256:e17331f34c0d117ecc4cd51eb9434746eecab368ddb1ba67659e2cd82dba6df0
+           @sha256:b251ef88dddbde7d0f3d1743851beb409633425e07e7936ac2dc7976df29e442
     environment:
       ANTHROPIC_FOUNDRY_BASE_URL = https://rg-tejdeep-pathipati.services.ai.azure.com/anthropic/
       GUARDRAIL_LAMBDA_NAME      = cohort2-team_sarthak-underwriting-guardrail
       AWS_REGION                 = us-east-1
       UNDERWRITING_MODEL         = claude-opus-5
+      UNDERWRITING_MODEL_PROVIDER = foundry       (not read by the code; Foundry is already the default provider)
     secrets:
       ANTHROPIC_FOUNDRY_API_KEY  <- arn:aws:secretsmanager:us-east-1:104005345381:secret:cohort2-team_sarthak-underwriting-foundry-osmY52
     logConfiguration: awslogs  group=/ecs/cohort2-team_sarthak-underwriting-recommendation  prefix=ecs
@@ -411,20 +435,33 @@ command is the six prepared cases (APP-001, -002, -003, -011, -012, -014).
 % =====================================================================
 \section{AWS deployment running and producing correct output}\label{sec:awsrun}
 
-\shot{04-ecs-task-stopped.png}{ECS console: task 16eefb4f... stopped with exit code 0.}
-{ECS $\rightarrow$ Clusters $\rightarrow$ \code{cohort2-team_sarthak-underwriting-cluster} $\rightarrow$ Tasks (filter: Stopped)
-$\rightarrow$ task \code{16eefb4f...}: show task definition \code{:5}, the private subnet, ``Essential container in task exited'' and
-exit code 0. Stopped tasks stay visible for about an hour; the CLI output below is the durable record.}
-
 \begin{term}
 $ aws ecs describe-tasks --cluster cohort2-team_sarthak-underwriting-cluster \
-    --tasks 16eefb4f79374a1c98cfc6cc16401da3          # summarized
-  taskDefinitionArn: ...:task-definition/cohort2-team_sarthak-underwriting-task:5
+    --tasks 071340d0114543348ece46783f49ab99          # summarized
+  taskDefinitionArn: ...:task-definition/cohort2-team_sarthak-underwriting-task:6
   launchType: FARGATE   cpu: 256   memory: 512   ecs.cpu-architecture: arm64
-  createdAt: 2026-12-10T15:48:32-05:00   startedAt: 15:48:57   stoppedAt: 15:50:04
+  createdAt: 2026-12-10T21:36:42-05:00   startedAt: 21:37:07   stoppedAt: 21:38:17
   stopCode: EssentialContainerExited   containers[0].exitCode: 0
-  attachment: subnetId=subnet-0af82a20953b85ba7  privateIPv4Address=10.0.140.15  (no public IP)
+  attachment: subnetId=subnet-0af82a20953b85ba7  privateIPv4Address=10.0.134.220  (no public IP)
 \end{term}
+
+\shot{03c-describe-task-terminal.png}{Terminal: \texttt{describe-tasks} after the task stopped: subnet
+\texttt{subnet-0af82a20953b85ba7}, private IP 10.0.134.220, container exit code 0.}{Terminal output of \code{describe-tasks}.}
+
+\shot{03d-describe-task-terminal-end.png}{Terminal: end of the same output: \texttt{EssentialContainerExited}, revision 6.}
+{Terminal output of \code{describe-tasks}, continued.}
+
+\shot{04a-ecs-tasks-list.png}{ECS console: the cluster's one task, stopped.}{ECS console, cluster Tasks tab.}
+
+\shot{04b-ecs-task-stopped.png}{ECS console: task \texttt{071340d0...} on revision 6, ``Essential container in task exited''.
+The red ``Running'' marker is how the console shows any task that has stopped; the exit code is in the next figure.}
+{ECS console, task Configuration tab.}
+
+\shot{04c-ecs-container-exit-code.png}{ECS console: container \texttt{recommendation-agent} exited with code 0, running the
+pushed image digest.}{ECS console, container details.}
+
+\shot{04d-ecs-network-bindings.png}{ECS console: no network bindings. The container opens no port.}
+{ECS console, container network bindings.}
 
 \subsection{The test input: APP-002}
 \begin{term}
@@ -439,13 +476,13 @@ risk assessment (prepared input): score 55 = PRIOR_LOSSES 20 + HOOD_MAINTENANCE 
 \end{term}
 
 \subsection{The output, from CloudWatch Logs}
-Stream \code{ecs/recommendation-agent/16eefb4f79374a1c98cfc6cc16401da3}, abridged (the full lines also carry the input):
+Stream \code{ecs/recommendation-agent/071340d0114543348ece46783f49ab99}, abridged (the full lines also carry the input):
 
 \begin{term}
-{"event": "attempt", "case_id": "APP-002", "run_id": "cd822c5f-425a-44e7-9a6a-4da2da83883a",
- "stage": "recommendation", "attempt": 1, "duration_ms": 5506.96, "status": "success",
+{"event": "attempt", "case_id": "APP-002", "run_id": "6697c699-f272-4b49-819e-87c7bfe7408e",
+ "stage": "recommendation", "attempt": 1, "duration_ms": 5430.52, "status": "success",
  "prompt_version": "recommendation_v3",
- "usage": [{"model": "claude-opus-5", "outcome": "response", "input_tokens": 2317, "output_tokens": 443}]}
+ "usage": [{"model": "claude-opus-5", "outcome": "response", "input_tokens": 2317, "output_tokens": 441}]}
 {"event": "result", "case_id": "APP-002", "status": "decided", "policy_version": "v1",
  "final_recommendation": {
    "decision": "refer",
@@ -458,20 +495,21 @@ Stream \code{ecs/recommendation-agent/16eefb4f79374a1c98cfc6cc16401da3}, abridge
        {"code": "LIQUOR_SHARE", "request": "Provide the most recent annual sales breakdown of food versus alcohol."},
        {"code": "PROPERTY_PROTECTION", "request": "Describe the building's fire protection and any planned sprinkler installation."}],
      "memo": {
-       "summary": "The score of 55 is driven by one prior claim in the last three years (20 points), a six-month
-                   hood cleaning interval (15 points), wood-fired solid fuel cooking (10 points), and 5 points each
-                   for 22% alcohol sales and property protection, with no knockouts or flags raised by the checks
-                   and nothing left to verify.",
+       "summary": "The case scores 55 points, driven by one prior claim in the last three years (20 points), a
+                   six-month hood cleaning interval (15 points), solid-fuel wood-fired cooking (10 points), and 5
+                   points each from 22% alcohol sales and property protection, with no knockouts and no open
+                   verification items.",
        "points": [
-         {"text": "The applicant reported 1 claim in the last 3 years, contributing 20 points, the largest single
-                   driver of the score.", "codes": ["PRIOR_LOSSES"], "source_ids": []},
-         {"text": "Kitchen hoods are cleaned every 6 months, which added 15 points.", "codes": ["HOOD_MAINTENANCE"]},
-         {"text": "The restaurant uses solid fuel cooking for its wood-fired pizzas, adding 10 points.", ...},
-         {"text": "Alcohol accounts for 22% of sales at the beer and wine bar, adding 5 points.", ...},
-         {"text": "Property protection characteristics contributed 5 points; fire suppression is present at the
-                   single location.", ...}]}},
+         {"text": "The applicant reported 1 prior claim in the last three years, the largest single contributor to
+                   the score at 20 points.", "codes": ["PRIOR_LOSSES"], "source_ids": []},
+         {"text": "Exhaust hoods are cleaned every 6 months, which adds 15 points under the hood maintenance rule.",
+          "codes": ["HOOD_MAINTENANCE"]},
+         {"text": "The restaurant uses solid-fuel cooking for its wood-fired pizzas, adding 10 points; fire
+                   suppression is present.", ...},
+         {"text": "Alcohol accounts for 22% of sales from the beer and wine bar, adding 5 points.", ...},
+         {"text": "Property protection characteristics contribute 5 points.", ...}]}},
    "guardrail_findings": []},
- "escalation_reason": null, "failure": null, "duration_ms": 5691.20}
+ "escalation_reason": null, "failure": null, "duration_ms": 5655.24}
 \end{term}
 
 \textbf{Why this is the correct output.} Policy v1 puts a score of 55 in the refer band and there is no knockout, so code
@@ -485,47 +523,47 @@ invents no facts; the guardrail found nothing to correct.
 \toprule
 \textbf{Case} & \textbf{Decision} & \textbf{Headline} & \textbf{Attempts} & \textbf{Model ms} & \textbf{In tok} & \textbf{Out tok}\\
 \midrule
-APP-001 & approve & score 0; no risk factor fired & 1 & 2\,438 & 2\,207 & 119\\
-\textbf{APP-002} & \textbf{refer} & \textbf{score 55; five factors} & \textbf{1} & \textbf{5\,507} & \textbf{2\,317} & \textbf{443}\\
-APP-003 & deny & score 75; five factors & 1 & 6\,935 & 2\,303 & 525\\
-APP-011 & refer & score 30--40; claim cause unknown & 1 & 3\,505 & 2\,189 & 266\\
-APP-012 & refer & score 20; records discrepancy & 1 & 4\,513 & 2\,435 & 317\\
-APP-014 & approve & score 0; no risk factor fired & 1 & 1\,791 & 2\,219 & 107\\
+APP-001 & approve & score 0; no risk factor fired & 1 & 2\,460 & 2\,207 & 119\\
+\textbf{APP-002} & \textbf{refer} & \textbf{score 55; five factors} & \textbf{1} & \textbf{5\,431} & \textbf{2\,317} & \textbf{441}\\
+APP-003 & deny & score 75; five factors & 1 & 7\,032 & 2\,303 & 605\\
+APP-011 & refer & score 30--40; claim cause unknown & 1 & 3\,125 & 2\,189 & 227\\
+APP-012 & refer & score 20; records discrepancy & 1 & 5\,729 & 2\,435 & 401\\
+APP-014 & approve & score 0; no risk factor fired & 1 & 2\,005 & 2\,219 & 107\\
 \midrule
-\multicolumn{5}{@{}l}{Totals (model: \code{claude-opus-5} on every call; fallback not needed)} & 13\,670 & 1\,777\\
+\multicolumn{5}{@{}l}{Totals (model: \code{claude-opus-5} on every call; fallback not needed)} & 13\,670 & 1\,900\\
 \bottomrule
 \end{tabular}
-\caption{Task 16eefb4f..., 20:49:08--20:49:38 UTC. Revision 4 (task b238368d..., 15:26 ET) gave the same six decisions.}
+\caption{Task 071340d0..., 02:37:19--02:37:51 UTC on 11 Dec (21:37 ET on 10 Dec). Revision 5 (task 16eefb4f..., 15:48 ET)
+and revision 4 (task b238368d..., 15:26 ET) gave the same six decisions.}
 \end{table}
 
-\shot{05-cloudwatch-logs.png}{CloudWatch Logs: the run's log stream.}
-{CloudWatch $\rightarrow$ Log groups $\rightarrow$ \code{/ecs/cohort2-team_sarthak-underwriting-recommendation} $\rightarrow$
-stream \code{ecs/recommendation-agent/16eefb4f...}, showing the APP-002 \code{result} line with \code{"decision": "refer"}.}
+\shot{05a-cloudwatch-log-stream.png}{CloudWatch Logs: stream \texttt{ecs/recommendation-agent/071340d0...}, one
+\texttt{attempt} and one \texttt{result} line per case, every case decided on attempt 1.}{CloudWatch log stream.}
 
 \subsection{The guardrail Lambda and DynamoDB}
 
 \begin{term}
 $ aws logs filter-log-events --log-group-name /aws/lambda/cohort2-team_sarthak-underwriting-guardrail \
-    --filter-pattern REPORT        # 15:49-15:50 ET, one invocation per case; request IDs omitted
-REPORT Duration: 2220.98 ms  Billed: 3593 ms  Memory: 256 MB  Max used: 142 MB  Init Duration: 1371.52 ms   <- cold start
-REPORT Duration:  144.60 ms  Billed:  145 ms  Memory: 256 MB  Max used: 142 MB
-REPORT Duration:  177.03 ms  Billed:  178 ms  ...
-REPORT Duration:  176.20 ms  Billed:  177 ms  ...
-REPORT Duration:  145.47 ms  Billed:  146 ms  ...
-REPORT Duration:  157.95 ms  Billed:  158 ms  ...
+    --filter-pattern REPORT        # 21:37 ET, one invocation per case; request IDs omitted
+REPORT Duration: 2153.99 ms  Billed: 3480 ms  Memory: 256 MB  Max used: 142 MB  Init Duration: 1326.00 ms   <- cold start
+REPORT Duration:  169.33 ms  Billed:  170 ms  Memory: 256 MB  Max used: 142 MB
+REPORT Duration:  144.47 ms  Billed:  145 ms  ...
+REPORT Duration:  172.18 ms  Billed:  173 ms  ...
+REPORT Duration:  154.77 ms  Billed:  155 ms  ...
+REPORT Duration:  163.91 ms  Billed:  164 ms  ...
 
 $ aws dynamodb scan --table-name cohort2-team_sarthak-underwriting-decisions     # summarized: 6 items
-APP-001 approve run 275432ca   APP-002 refer run cd822c5f   APP-003 deny  run 7ecfb2a2
-APP-011 refer   run bd1b4c1a   APP-012 refer run 4a946399   APP-014 approve run 668514f9
+APP-001 approve run b7b28f92   APP-002 refer run 6697c699   APP-003 deny  run 263cd67e
+APP-011 refer   run 7f438189   APP-012 refer run 76018b90   APP-014 approve run 8cfea9b2
 (all guardrail_findings: [])
 \end{term}
 
-Every \code{run_id} in the table matches a \code{result} line from task 16eefb4f..., so the decisions on record are the ones
-this deployment produced.
+Every \code{run_id} in the table matches a \code{result} line from task 071340d0..., so the decisions on record are the ones
+this deployment produced. The APP-002 item holds the same headline, reason codes, information requests and memo as the log's
+\code{result} line.
 
-\shot{06-dynamodb-items.png}{DynamoDB: the decisions table after the run.}
-{DynamoDB $\rightarrow$ Tables $\rightarrow$ \code{cohort2-team_sarthak-underwriting-decisions} $\rightarrow$ Explore items, with APP-002
-showing \code{refer} and run \code{cd822c5f...}.}
+\shot{06-dynamodb-items.png}{DynamoDB: the decisions table after the run. Six items, each with the run ID from its log
+line and no guardrail findings; APP-002 is \texttt{refer}, run \texttt{6697c699...}.}{DynamoDB Explore items.}
 
 \subsection{The Bedrock fallback, verified under the same role}\label{sec:bedrockcheck}
 Foundry answered every call, so the fallback never ran in the documented runs. To prove the fallback path works under the
@@ -564,7 +602,7 @@ the same image with the same roles, subnet and security group, and made one \cod
 \draw[zone=okgreen,fill=okgreen!5] (0.5,3.55) rectangle (4.45,6.35);
 \node[lab,color=okgreen] at (0.5,6.35) {Private subnet \textperiodcentered{} 10.0.128.0/20};
 \node[box=okgreen,text width=3.4cm] (task) at (2.47,4.85)
-  {\textbf{Fargate task} (rev 5)\\ENI 10.0.140.15, no public IP\\[1pt]
+  {\textbf{Fargate task} (rev 6)\\ENI 10.0.134.220, no public IP\\[1pt]
    \textbf{SG}: inbound none\\outbound TCP 443 only};
 \node[note,text width=3.6cm] at (2.47,3.85) {private RT: 10.0.0.0/16 $\to$ local;\\0.0.0.0/0 $\to$ NAT};
 
@@ -617,7 +655,9 @@ Task subnet & \code{subnet-0af82a20953b85ba7}, private, 10.0.128.0/20, us-east-1
 Private route table & \code{rtb-0f6443772610f4a1d}: 10.0.0.0/16 $\to$ local; 0.0.0.0/0 $\to$ \code{nat-11bf6f362587ae6ab}.\\
 NAT gateway & Regional mode (no subnet of its own; its own route table \code{rtb-08038d26c8128060a} sends 0.0.0.0/0 to
 \code{igw-0d914d4c7190f2b12}); AWS manages its Elastic IP.\\
-Public subnet & \code{subnet-0edf7524345aada3f}, 10.0.0.0/20, route to the IGW; nothing is placed in it.\\
+Public subnet & \code{subnet-0edf7524345aada3f}, 10.0.0.0/20; its route table \code{rtb-05d4fd237246a0309} sends
+0.0.0.0/0 to the IGW. Nothing is placed in it.\\
+Main route table & \code{rtb-01a9c05c7d3064cb2}: local route only, and no subnet uses it.\\
 Network ACL & The VPC default (allow all, then deny); filtering is done by the stateful security group.\\
 VPC endpoints & None (reasoning below).\\
 \bottomrule
@@ -634,13 +674,17 @@ $ aws ec2 describe-security-groups --group-ids sg-03d81bce8091451b0      # trimm
                              "IpRanges": [ { "CidrIp": "0.0.0.0/0" } ] } ] }
 \end{term}
 
-\shot{07-security-group.png}{Security group: no inbound rules, one outbound rule (TCP 443).}
-{EC2 $\rightarrow$ Security Groups $\rightarrow$ \code{sg-03d81bce8091451b0}: one screenshot of the (empty) Inbound rules tab and one of
-the Outbound rules tab.}
+\shot{07a-security-group-inbound.png}{Security group \texttt{sg-03d81bce8091451b0}: 0 inbound rules, 1 outbound rule; the
+Inbound rules tab is empty.}{EC2 security group, Inbound rules tab.}
 
-\shot{08-subnet-routes.png}{VPC resource map: subnets, route tables, NAT gateway and internet gateway.}
-{VPC $\rightarrow$ Your VPCs $\rightarrow$ \code{cohort2-team_sarthak-underwriting-vpc} $\rightarrow$ Resource map, or the private
-subnet's Route table tab showing 0.0.0.0/0 $\to$ \code{nat-11bf6f362587ae6ab}.}
+\shot{07b-security-group-outbound.png}{The one outbound rule: HTTPS, TCP 443, to 0.0.0.0/0.}{EC2 security group, Outbound
+rules tab.}
+
+\shot{08a-vpc-details.png}{VPC \texttt{vpc-0822e5d1b4eee03c6}: 10.0.0.0/16, DNS resolution and hostnames enabled, not the
+default VPC.}{VPC details.}
+
+\shot{08-subnet-routes.png}{VPC resource map: the two subnets; the four route tables (public, private, the regional NAT's own
+\texttt{rtb-08038d26...}, and the unused main table); the internet gateway and the NAT gateway.}{VPC resource map.}
 
 \subsection{Why we chose this}
 \begin{itemize}
@@ -747,13 +791,13 @@ boundary with no outbound path proves. For them, ``the model runs inside our bou
 \toprule
 \textbf{Item} & \textbf{AWS deployment} & \textbf{On-prem}\\
 \midrule
-Model tokens, 6-case run & 13\,670 in + 1\,777 out on Claude Opus 5 $\approx$ \$0.11 at \$5/\$25 per million (Anthropic list
+Model tokens, 6-case run & 13\,670 in + 1\,900 out on Claude Opus 5 $\approx$ \$0.12 at \$5/\$25 per million (Anthropic list
 price; Foundry bills on Microsoft's price sheet) & \$0 per token\\
-Model tokens, APP-002 & 2\,317 in + 443 out $\approx$ \$0.023 & \$0\\
+Model tokens, APP-002 & 2\,317 in + 441 out $\approx$ \$0.023 & \$0\\
 Fallback model & Bedrock per-token pricing, paid only when it answers (one 46-token check so far) & n/a\\
 Compute per run & Fargate ARM, 0.25 vCPU / 0.5 GB for about 1.5 min: well under \$0.01 & Electricity on hardware already owned\\
 Standing cost & NAT gateway \$0.045/h ($\approx$\$33 per 30 days) + its public IPv4 \$0.005/h + \$0.045/GB processed;
-Secrets Manager \$0.40/month; ECR storage for four images; Lambda, DynamoDB and logs: cents & Hardware purchase, power,
+Secrets Manager \$0.40/month; ECR storage for five images; Lambda, DynamoDB and logs: cents & Hardware purchase, power,
 and staff time to run it\\
 Scaling & Pay per run; no idle cost except the NAT & Capacity bought up front; a production on-prem service needs GPU
 servers sized for the chosen model\\
@@ -810,10 +854,10 @@ replace the NAT with VPC endpoints) to remove the main standing cost.
 \begin{tabularx}{\linewidth}{@{}L{3.6cm}Y@{}}
 \toprule
 ECS cluster & \code{cohort2-team_sarthak-underwriting-cluster} (no services; one-shot tasks only)\\
-Task definition & \code{cohort2-team_sarthak-underwriting-task:5} (revisions 1--5 active)\\
+Task definition & \code{cohort2-team_sarthak-underwriting-task:6} (revisions 1--6 active)\\
 ECR repository & \code{cohort2-team_sarthak-underwriting-recommendation}, tags immutable, AES256\\
-Image & \code{bf26b5f} \textrightarrow{} \code{sha256:e17331f34c0d117ecc4cd51eb9434746eecab368ddb1ba67659e2cd82dba6df0}\\
-Documented task & \code{16eefb4f79374a1c98cfc6cc16401da3}, 10 Dec 2026 15:48--15:50 ET, exit 0\\
+Image & \code{bf26b5f-rerun} (commit \code{bf26b5f}) \textrightarrow{} \code{sha256:b251ef88dddbde7d0f3d1743851beb409633425e07e7936ac2dc7976df29e442}\\
+Documented task & \code{071340d0114543348ece46783f49ab99}, 10 Dec 2026 21:36--21:38 ET, exit 0\\
 Log group & \code{/ecs/cohort2-team_sarthak-underwriting-recommendation} (14 days)\\
 Guardrail Lambda & \code{cohort2-team_sarthak-underwriting-guardrail}, container image, arm64, 256 MB, 15 s timeout, not in a VPC\\
 Decisions table & \code{cohort2-team_sarthak-underwriting-decisions}, key \code{case_id}, on-demand\\
