@@ -1,6 +1,4 @@
-$ aws ec2 describe-security-groups --group-ids sg-03d81bce8091451b0      # trimmed
-{ "GroupName": "cohort2-team_sarthak-underwriting-sg",
-  "Description": "Recommendation Agent task: no inbound, HTTPS egress only.",
-  "IpPermissions": [],
-  "IpPermissionsEgress": [ { "IpProtocol": "tcp", "FromPort": 443, "ToPort": 443,
-                             "IpRanges": [ { "CidrIp": "0.0.0.0/0" } ] } ] }
+$ lsof -nP -a -p <pid> -i          # one sample of each process, trimmed
+python3.1  56621  TCP 127.0.0.1:52097->127.0.0.1:11434 (ESTABLISHED)      the agent, calling Ollama
+ollama      9219  TCP 127.0.0.1:11434 (LISTEN)                            reachable from this machine only
+llama-ser  56647  TCP 127.0.0.1:52059 (LISTEN)                            Ollama's model runner

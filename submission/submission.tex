@@ -393,7 +393,8 @@ What the agent's role \emph{cannot} do is just as deliberate:
 
 \subsection{The task execution role}
 
-\shot{01b-execution-role-permissions.png}{IAM console: the execution role's single inline policy.}
+\shot{01b-execution-role-permissions.png}{IAM console: the execution role's single inline policy. The console box shows its
+first statements; the full policy, all four statements, is in the listing below.}
 {IAM $\rightarrow$ Roles $\rightarrow$ \code{cohort2-team_sarthak-underwriting-task-execution-role} $\rightarrow$ Permissions, with
 \code{pull-image-read-secret-write-logs} expanded.}
 
@@ -584,6 +585,9 @@ $ aws ecs describe-task-definition --task-definition cohort2-team_sarthak-underw
     logConfiguration: awslogs  group=/ecs/cohort2-team_sarthak-underwriting-recommendation  prefix=ecs
 \end{term}
 
+\shot{03e-task-role-terminal.png}{Terminal: task definition revision 6 runs under the dedicated task role and execution
+role.}{Terminal output of \code{describe-task-definition} for revision 6.}
+
 The container runs as a non-root user; its entry point is \code{python -m deploy.ecs_runner} and its default
 command is the six prepared cases (APP-001, -002, -003, -011, -012, -014).
 
@@ -719,6 +723,34 @@ this deployment produced. The APP-002 item holds the same headline, reason codes
 
 \shot{06-dynamodb-items.png}{DynamoDB: the decisions table after the run. Six items, each with the run ID from its log
 line and no guardrail findings; APP-002 is \texttt{refer}, run \texttt{6697c699...}.}{DynamoDB Explore items.}
+
+\shot{06b-dynamodb-app002-item.png}{DynamoDB: the APP-002 item opened in the console (DynamoDB JSON). It holds the five
+attributes the guardrail writes: \texttt{case\_id}, \texttt{decision}, \texttt{guardrail\_findings}, \texttt{recommendation} and
+\texttt{run\_id}.}{DynamoDB item view.}
+
+\begin{term}
+# APP-002 item, DynamoDB JSON as the console shows it (abridged: four more requests and memo points, one per reason code)
+{ "case_id": { "S": "APP-002" },
+  "decision": { "S": "refer" },
+  "guardrail_findings": { "L": [] },
+  "recommendation": { "M": {
+      "decision": { "S": "refer" },
+      "headline": { "S": "Refer: score 55; PRIOR_LOSSES, HOOD_MAINTENANCE, SOLID_FUEL_COOKING, LIQUOR_SHARE, PROPERTY_PROTECTION" },
+      "information_requests": { "L": [
+          { "M": { "code": { "S": "PRIOR_LOSSES" },
+                   "request": { "S": "Describe the cause of each claim and the corrective actions taken." },
+                   "source_id": { "NULL": true } } }, ... ] },
+      "memo": { "M": {
+          "points": { "L": [
+              { "M": { "codes": { "L": [ { "S": "PRIOR_LOSSES" } ] }, "source_ids": { "L": [] },
+                       "text": { "S": "The applicant reported 1 prior claim in the last three years, the largest single
+                                       contributor to the score at 20 points." } } }, ... ] },
+          "summary": { "S": "The case scores 55 points, driven by one prior claim in the last three years (20 points), ..." } } },
+      "reason_codes": { "L": [ { "S": "PRIOR_LOSSES" }, { "S": "HOOD_MAINTENANCE" }, { "S": "SOLID_FUEL_COOKING" },
+                               { "S": "LIQUOR_SHARE" }, { "S": "PROPERTY_PROTECTION" } ] },
+      "uncertainty_reasons": { "L": [] } } },
+  "run_id": { "S": "6697c699-f272-4b49-819e-87c7bfe7408e" } }
+\end{term}
 
 \subsection{The Bedrock fallback: access and switch-over checks}\label{sec:bedrockcheck}
 Foundry answered every call, so the fallback never ran in the documented runs. To prove the task role can reach the
